@@ -1,0 +1,57 @@
+name: ci
+
+# 1214 唯一 CI（用户 2026-12-22 约束：本地不 build，全部测试走 GitHub Actions）。
+on:
+  push:
+    branches:
+      - "1214"
+      - "1214/**"
+  pull_request:
+    branches:
+      - "1214"
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: go (gofmt / build / vet / test / check-deps)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+          cache: false
+      - name: gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "$out"
+            echo "::error::gofmt needed (run: gofmt -w <files>)"
+            exit 1
+          fi
+      - name: build
+        run: go build ./...
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test ./...
+      - name: check-deps
+        run: bash scripts/check-deps.sh
+
+  web:
+    name: web (node --test, if any)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: node --test
+        run: |
+          if [ -d web ] && find web -type f \( -name '*.test.mjs' -o -name '*.test.js' \) | grep -q .; then
+            node --test web/sdk
+          else
+            echo "no web tests yet"
+          fi
