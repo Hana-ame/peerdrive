@@ -1,5 +1,6 @@
 {
   "name": "peerdrive-web-sdk",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "main": "./selftest.mjs"
 }

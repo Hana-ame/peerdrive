@@ -37,3 +37,5 @@ c.close()
 ## 测试（CI-only：`node --test web/sdk`，本地不跑）
 
 `*.test.mjs`：sha256 向量、invite 解析、mux 字节对拍、rpc 信封/流、signal 伪 WS、rtc 伪 PC、save 双路径、client 端到端（伪服务端按 wire.md 应答）、`panel.html` 内联一致性。
+
+注意：Node 22 的 `node --test web/sdk` 把目录参数当成单个测试文件（`node web/sdk`），所以 `package.json` 的 `"main"` 指向 `selftest.mjs`，由它动态 import 全部 `*.test.mjs`（新增测试文件自动纳入，不用改清单）。`panel.test.mjs` 里的 `SDK_ORDER` 检查只看 `.js`，不受影响。
