@@ -1,0 +1,5 @@
+{
+  "name": "peerdrive-web-sdk",
+  "private": true,
+  "type": "module"
+}
