@@ -1,0 +1,1728 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>p2p drive · 面板</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1c1f24; --bg:#f6f7f9; --card:#fff; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --ok:#15803d; --err:#b91c1c; --busy:#a16207; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e5e7eb; --bg:#111418; --card:#1a1f26; --muted:#9aa3af; --line:#2b323c; --accent:#60a5fa; --ok:#4ade80; --err:#f87171; --busy:#facc15; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color:var(--fg); background:var(--bg); }
+  header { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; padding:16px 20px 8px; max-width:960px; margin:0 auto; }
+  header h1 { font-size:20px; margin:0; letter-spacing:.02em; }
+  main { max-width:960px; margin:0 auto; padding:8px 20px 48px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:12px 0; }
+  .row { display:flex; gap:8px; margin-top:6px; }
+  input[type=text] { flex:1; min-width:0; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:transparent; color:inherit; }
+  button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:default; }
+  .savebtn { padding:5px 12px; }
+  .muted { color:var(--muted); }
+  .small { font-size:13px; }
+  .status { margin-top:10px; font-size:14px; white-space:pre-wrap; word-break:break-word; }
+  .status.ok { color:var(--ok); }
+  .status.err { color:var(--err); }
+  .status.busy { color:var(--busy); }
+  .colhead { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-bottom:6px; }
+  .colhead h2 { font-size:16px; margin:0; }
+  .entries { list-style:none; margin:0; padding:0; }
+  .entry { display:grid; grid-template-columns:1fr auto; gap:4px 12px; padding:8px 0; border-top:1px solid var(--line); align-items:center; }
+  .entry:first-child { border-top:0; }
+  .entry .path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:14px; word-break:break-all; }
+  .entry progress { grid-column: 1 / -1; width:100%; height:6px; }
+  .entry .muted.small { grid-column: 1 / -1; }
+  .entryright { display:flex; justify-content:flex-end; }
+</style>
+</head>
+<body>
+<header>
+  <h1>p2p drive</h1>
+  <div id="nodeLine" class="muted small">未连接</div>
+</header>
+<main>
+  <section class="card">
+    <label for="invite" class="small muted">邀请链接（p2pdrive://…，也可用 #u=&lt;urlencoded invite&gt; 打开本页）</label>
+    <div class="row">
+      <input id="invite" type="text" placeholder="p2pdrive://&lt;nodeID&gt;?s=…&amp;t=…" autocomplete="off" spellcheck="false">
+      <button id="connectBtn" type="button">连接</button>
+    </div>
+    <div id="status" class="status">等待输入邀请链接…</div>
+    <div id="saveMode" class="muted small"></div>
+  </section>
+  <section id="list" class="list"></section>
+</main>
+<script type="module">
+// ==== sdk:begin ====
+// ---- web/sdk/errors.js ----
+// errors.js — SdkError + error codes.
+// Server error codes mirror core.ErrCode (docs/spec/wire.md); ERR_* codes are raised client-side.
+
+const ERR = Object.freeze({
+  // server (core.ErrCode)
+  BAD_REQUEST: 'BAD_REQUEST',
+  UNAUTHORIZED: 'UNAUTHORIZED',
+  NOT_FOUND: 'NOT_FOUND',
+  RANGE: 'RANGE',
+  UNSUPPORTED: 'UNSUPPORTED',
+  INTERNAL: 'INTERNAL',
+  // client-side
+  INVITE: 'ERR_INVITE',
+  NO_SIGNAL: 'ERR_NO_SIGNAL',
+  CONNECT: 'ERR_CONNECT',
+  TIMEOUT: 'ERR_TIMEOUT',
+  CLOSED: 'ERR_CLOSED',
+  RESET: 'ERR_RESET',
+  PROTOCOL: 'ERR_PROTOCOL',
+  TRUNCATED: 'ERR_TRUNCATED',
+  SHA_MISMATCH: 'ERR_SHA_MISMATCH',
+  UNSUPPORTED_SAVE: 'ERR_UNSUPPORTED_SAVE',
+  SIGNAL: 'ERR_SIGNAL',
+  NO_WS: 'ERR_NO_WS',
+  NO_RTC: 'ERR_NO_RTC',
+})
+
+class SdkError extends Error {
+  constructor(code, message, extra) {
+    super(message || String(code || 'ERR_UNKNOWN'))
+    this.name = 'SdkError'
+    this.code = code || 'ERR_UNKNOWN'
+    if (extra && typeof extra === 'object') Object.assign(this, extra)
+  }
+}
+// ---- web/sdk/sha256.js ----
+// sha256.js — zero-dependency incremental SHA-256 (single source of truth for content-address verification).
+//
+// 来源 / copied-from: Hana-ame/peerdrive @ 1f12b9e70ec0288d8354a65d0da0ee94bfcaa070
+//   packages/peerdrive-core/src/sha256.js（旧 peerdrive-client/src/sha256.js 只是 re-export 它）。
+// 仅改了本注释；实现逐字保留（Issue #396 SSOT，panel / front / media 共用那一份）。
+//
+// Why our own instead of WebCrypto: `crypto.subtle.digest()` is **one-shot** — it needs the whole
+// content in memory, which conflicts with streaming verify-while-receiving. WebCrypto is also only
+// available in secure contexts; pure JS runs on any http page.
+// Performance: pure JS ~30–80 MB/s one-shot sha256Hex() prefers WebCrypto; streaming uses Sha256.
+
+const K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+])
+
+const H0 = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+
+/** Incremental SHA-256. update() can be called any number of times (block boundaries handled automatically), digestHex() is re-callable. */
+class Sha256 {
+  constructor() {
+    this.h = Int32Array.from(H0)
+    this.buf = new Uint8Array(64)
+    this.bufLen = 0
+    this.total = 0 // number of **bytes** fed (not block count)
+    this._w = new Int32Array(64)
+  }
+
+  /** update appends a chunk of content. Accepts Uint8Array / ArrayBuffer / TypedArray. */
+  update(data) {
+    const bytes = toBytes(data)
+    this.total += bytes.length
+    let off = 0
+    // First fill the remaining half-block from last time
+    if (this.bufLen > 0) {
+      const take = Math.min(64 - this.bufLen, bytes.length)
+      this.buf.set(bytes.subarray(0, take), this.bufLen)
+      this.bufLen += take
+      off = take
+      if (this.bufLen === 64) {
+        this._block(this.buf, 0)
+        this.bufLen = 0
+      }
+    }
+    // Full blocks computed directly (no copy)
+    while (off + 64 <= bytes.length) {
+      this._block(bytes, off)
+      off += 64
+    }
+    // Leave the tail
+    if (off < bytes.length) {
+      this.buf.set(bytes.subarray(off), 0)
+      this.bufLen = bytes.length - off
+    }
+    return this
+  }
+
+  /**
+   * digestHex outputs 64-character lowercase hex digest.
+   * Re-callable: internally snapshots h before padding/compression, object state unchanged after call
+   * (caller may recompute once in an error branch for logging).
+   */
+  digestHex() {
+    const saved = this.h.slice()
+    const savedBufLen = this.bufLen
+    const savedTotal = this.total
+    try {
+      const bitLen = this.total * 8
+      // Pad with 0x80 + length: reserve 8 bytes for 64-bit length. If bufLen>=56, not enough space, need two blocks
+      const padLen = this.bufLen < 56 ? 64 : 128
+      const pad = new Uint8Array(padLen)
+      pad.set(this.buf.subarray(0, this.bufLen), 0)
+      pad[this.bufLen] = 0x80
+      const dv = new DataView(pad.buffer)
+      // bitLen split as "high bits = floor(total / 2^29)" to avoid total*8 overflowing 2^53
+      dv.setUint32(padLen - 8, Math.floor(this.total / 536870912))
+      dv.setUint32(padLen - 4, bitLen >>> 0)
+      for (let i = 0; i < padLen; i += 64) this._block(pad, i)
+
+      let out = ''
+      for (let i = 0; i < 8; i++) out += (this.h[i] >>> 0).toString(16).padStart(8, '0')
+      return out
+    } finally {
+      this.h.set(saved)
+      this.bufLen = savedBufLen
+      this.total = savedTotal
+    }
+  }
+
+  _block(p, off) {
+    const w = this._w
+    for (let i = 0; i < 16; i++) {
+      w[i] = (p[off + 4 * i] << 24) | (p[off + 4 * i + 1] << 16) | (p[off + 4 * i + 2] << 8) | p[off + 4 * i + 3]
+    }
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15]
+      const y = w[i - 2]
+      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)
+      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10)
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0
+    }
+    const h = this.h
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7]
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+      const ch = (e & f) ^ (~e & g)
+      const t1 = (hh + S1 + ch + K[i] + w[i]) | 0
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const t2 = (S0 + maj) | 0
+      hh = g
+      g = f
+      f = e
+      e = (d + t1) | 0
+      d = c
+      c = b
+      b = a
+      a = (t1 + t2) | 0
+    }
+    h[0] = (h[0] + a) | 0
+    h[1] = (h[1] + b) | 0
+    h[2] = (h[2] + c) | 0
+    h[3] = (h[3] + d) | 0
+    h[4] = (h[4] + e) | 0
+    h[5] = (h[5] + f) | 0
+    h[6] = (h[6] + g) | 0
+    h[7] = (h[7] + hh) | 0
+  }
+}
+
+function toBytes(data) {
+  if (data instanceof Uint8Array) return data
+  if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) return new Uint8Array(data)
+  if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  }
+  throw new TypeError('peerdrive-web: sha256 expects bytes')
+}
+
+/**
+ * sha256Hex one-shot digest: prefers WebCrypto (fast), falls back to pure JS when unavailable.
+ * The two paths don't mix within a single call, results are consistent (cross-checked by length in tests).
+ */
+async function sha256Hex(bytes) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle
+  if (subtle && typeof subtle.digest === 'function') {
+    try {
+      const digest = await subtle.digest('SHA-256', toBytes(bytes))
+      const view = new Uint8Array(digest)
+      let out = ''
+      for (let i = 0; i < view.length; i++) out += view[i].toString(16).padStart(2, '0')
+      return out
+    } catch {
+      // Some environments (old Safari / non-secure context) throw: silently fall back to pure JS
+    }
+  }
+  return new Sha256().update(bytes).digestHex()
+}
+// ---- web/sdk/invite.js ----
+// invite.js — parse `p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>` (约定.md §3).
+
+const INVITE_SCHEME = 'p2pdrive'
+const NODE_ID_RE = /^[0-9a-f]{32}$/i
+
+/** parseInvite(uri) -> { nodeId, signal, token, direct, uri } ; 缺省字段为空串（与 Go identity.Invite 同义）。 */
+function parseInvite(uri) {
+  if (typeof uri !== 'string') throw new SdkError(ERR.INVITE, 'invite must be a string')
+  const raw = uri.trim()
+  if (!raw) throw new SdkError(ERR.INVITE, 'empty invite')
+  let u
+  try {
+    u = new URL(raw)
+  } catch (e) {
+    throw new SdkError(ERR.INVITE, 'bad invite url: ' + ((e && e.message) || e))
+  }
+  if (u.protocol !== INVITE_SCHEME + ':') throw new SdkError(ERR.INVITE, 'invite scheme must be p2pdrive://')
+  // u.host（含 :port 若有）而不是 hostname：p2pdrive://<32hex>:123 应当被拒（与 Go ParseInvite 的 len(u.Host)==32 对齐）。
+  const nodeId = String(u.host || '').toLowerCase()
+  if (!NODE_ID_RE.test(nodeId)) throw new SdkError(ERR.INVITE, `nodeID must be 32 hex chars, got "${u.host || ''}"`)
+  const pick = (k) => {
+    const v = u.searchParams.get(k)
+    return v == null ? '' : v
+  }
+  return { nodeId, signal: pick('s'), token: pick('t'), direct: pick('d'), uri: raw }
+}
+// ---- web/sdk/mux.js ----
+// mux.js — 9-byte frame multiplexer carried over one ordered DataChannel.
+// 与 net/mux.go（p2ptun bridge.go 同格式）字节级一致：
+//   [type:1][streamID:4 BE][len:4 BE][payload:len]
+// frame type 数值冻结为 p2ptun bridge.go 的常量（net/mux.go 照抄它们）：
+//   OPEN=1 (frameSyn) · DATA=2 (frameData) · CLOSE=3 (frameFin) · PING=4 (framePing) · PONG=5 (framePong) · RST=6 (frameRst)
+
+const FRAME = Object.freeze({ OPEN: 1, DATA: 2, CLOSE: 3, PING: 4, PONG: 5, RST: 6 })
+const FRAME_HEADER_SIZE = 9
+const MAX_CHUNK = 32 * 1024 // 与 p2ptun maxChunkSize 一致：单帧 payload 上限（发送侧按它切块）
+const MAX_FRAME_PAYLOAD = 64 * 1024 * 1024
+const EMPTY_BYTES = new Uint8Array(0)
+
+function asBytes(data) {
+  if (data instanceof Uint8Array) return data
+  if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) return new Uint8Array(data)
+  if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  }
+  throw new TypeError('mux: expected bytes')
+}
+
+function concatBytes(a, b) {
+  if (!a.length) return b
+  if (!b.length) return a
+  const out = new Uint8Array(a.length + b.length)
+  out.set(a, 0)
+  out.set(b, a.length)
+  return out
+}
+
+/** encodeFrame(type, id, payload) -> Uint8Array（9 字节头 + payload）。 */
+function encodeFrame(type, id, payload) {
+  const body = payload ? asBytes(payload) : EMPTY_BYTES
+  const out = new Uint8Array(FRAME_HEADER_SIZE + body.length)
+  const dv = new DataView(out.buffer)
+  out[0] = type & 0xff
+  dv.setUint32(1, id >>> 0)
+  dv.setUint32(5, body.length >>> 0)
+  if (body.length) out.set(body, FRAME_HEADER_SIZE)
+  return out
+}
+
+/** FrameDecoder: 字节流 → 帧序列。允许一帧跨多个 DataChannel 消息，也允许一条消息里粘多帧。 */
+class FrameDecoder {
+  constructor() {
+    this._buf = EMPTY_BYTES
+  }
+
+  push(chunk) {
+    const bytes = asBytes(chunk)
+    if (bytes.length) this._buf = concatBytes(this._buf, bytes)
+    const frames = []
+    const buf = this._buf
+    let off = 0
+    while (buf.length - off >= FRAME_HEADER_SIZE) {
+      const dv = new DataView(buf.buffer, buf.byteOffset + off, FRAME_HEADER_SIZE)
+      const type = buf[off]
+      const id = dv.getUint32(1)
+      const len = dv.getUint32(5)
+      if (len > MAX_FRAME_PAYLOAD) throw new SdkError(ERR.PROTOCOL, `mux frame too large: ${len}`)
+      if (buf.length - off < FRAME_HEADER_SIZE + len) break
+      const start = off + FRAME_HEADER_SIZE
+      frames.push({ type, id, payload: buf.slice(start, start + len) })
+      off = start + len
+    }
+    if (off === buf.length) this._buf = EMPTY_BYTES
+    else if (off > 0) this._buf = buf.slice(off)
+    return frames
+  }
+
+  get pending() {
+    return this._buf.length
+  }
+}
+
+/** MuxStream: 一条虚拟流。read() → 下一块字节（Promise<Uint8Array|null>，null=对端 FIN）；write(bytes) 按 MAX_CHUNK 切 DATA 帧；end() 发 FIN。 */
+class MuxStream {
+  constructor(mux, id) {
+    this.mux = mux
+    this.id = id
+    this._chunks = []
+    this._waiter = null
+    this._eof = false // remote sent CLOSE
+    this._err = null // reset / mux closed
+    this._ended = false // local sent CLOSE/RST
+  }
+
+  _push(payload) {
+    if (this._eof || this._err) return
+    if (this._waiter) {
+      const w = this._waiter
+      this._waiter = null
+      w.resolve(payload)
+    } else {
+      this._chunks.push(payload)
+    }
+  }
+
+  _end(err) {
+    if (this._eof || this._err) return
+    if (err) this._err = err
+    else this._eof = true
+    if (this._waiter) {
+      const w = this._waiter
+      this._waiter = null
+      if (err) w.reject(err)
+      else w.resolve(null)
+    }
+  }
+
+  read() {
+    if (this._chunks.length) return Promise.resolve(this._chunks.shift())
+    if (this._err) {
+      const e = this._err
+      this._err = null
+      return Promise.reject(e)
+    }
+    if (this._eof) return Promise.resolve(null)
+    return new Promise((resolve, reject) => {
+      this._waiter = { resolve, reject }
+    })
+  }
+
+  async write(data) {
+    if (this._ended) throw new SdkError(ERR.CLOSED, 'stream is closed')
+    const bytes = asBytes(data)
+    for (let off = 0; off < bytes.length; off += MAX_CHUNK) {
+      await this.mux._sendFrame(FRAME.DATA, this.id, bytes.subarray(off, Math.min(off + MAX_CHUNK, bytes.length)))
+    }
+  }
+
+  end() {
+    if (this._ended) return Promise.resolve()
+    this._ended = true
+    if (this._eof || this.mux._closed) return Promise.resolve()
+    return this.mux._sendFrame(FRAME.CLOSE, this.id, EMPTY_BYTES).catch(() => {})
+  }
+
+  reset(reason) {
+    if (this._ended) return Promise.resolve()
+    this._ended = true
+    if (this._eof || this.mux._closed) return Promise.resolve()
+    this._end(reason || new SdkError(ERR.RESET, 'stream reset'))
+    return this.mux._sendFrame(FRAME.RST, this.id, EMPTY_BYTES).catch(() => {})
+  }
+
+  close() {
+    return this.end()
+  }
+}
+
+/**
+ * Mux: 绑定一条 send(bytes)（通常 = DataChannel.send）。
+ * inbound 字节交给 handleData(buf)；openStream() 分配 streamID（从 1 起）并发 OPEN 帧。
+ * 发送经 promise 链串行化，保证 OPEN 先于同流的 DATA，且不受背压等待乱序。
+ */
+class Mux {
+  constructor(opts = {}) {
+    if (typeof opts.send !== 'function') throw new TypeError('Mux: opts.send must be a function')
+    this._send = opts.send
+    this._onStream = opts.onStream || null
+    this._decoder = new FrameDecoder()
+    this._streams = new Map()
+    this._nextId = 0
+    this._closed = false
+    this._sendChain = Promise.resolve()
+    this.onPong = null
+  }
+
+  get closed() {
+    return this._closed
+  }
+
+  _allocId() {
+    for (let i = 0; i < 0xffffffff; i++) {
+      this._nextId = this._nextId >= 0xffffffff ? 1 : this._nextId + 1
+      if (!this._streams.has(this._nextId)) return this._nextId
+    }
+    throw new SdkError(ERR.PROTOCOL, 'no free stream id')
+  }
+
+  _sendFrame(type, id, payload) {
+    if (this._closed) return Promise.reject(new SdkError(ERR.CLOSED, 'mux is closed'))
+    const frame = encodeFrame(type, id, payload)
+    const p = this._sendChain.then(() => {
+      if (this._closed) throw new SdkError(ERR.CLOSED, 'mux is closed')
+      return this._send(frame)
+    })
+    this._sendChain = p.catch(() => {})
+    return p
+  }
+
+  openStream() {
+    if (this._closed) throw new SdkError(ERR.CLOSED, 'mux is closed')
+    const id = this._allocId()
+    const st = new MuxStream(this, id)
+    this._streams.set(id, st)
+    this._sendFrame(FRAME.OPEN, id, EMPTY_BYTES).catch(() => {})
+    return st
+  }
+
+  handleData(data) {
+    for (const f of this._decoder.push(data)) this._dispatch(f)
+  }
+
+  _dispatch(f) {
+    const { type, id, payload } = f
+    switch (type) {
+      case FRAME.PING:
+        if (!this._closed) this._sendFrame(FRAME.PONG, id, payload).catch(() => {})
+        return
+      case FRAME.PONG:
+        if (typeof this.onPong === 'function') this.onPong(payload)
+        return
+      case FRAME.OPEN: {
+        let st = this._streams.get(id)
+        if (!st) {
+          st = new MuxStream(this, id)
+          this._streams.set(id, st)
+        }
+        if (typeof this._onStream === 'function') this._onStream(st)
+        return
+      }
+      case FRAME.DATA: {
+        const st = this._streams.get(id)
+        if (st) st._push(payload)
+        return
+      }
+      case FRAME.CLOSE: {
+        const st = this._streams.get(id)
+        if (st) {
+          st._end()
+          this._streams.delete(id)
+        }
+        return
+      }
+      case FRAME.RST: {
+        const st = this._streams.get(id)
+        if (st) {
+          st._end(new SdkError(ERR.RESET, 'peer reset stream'))
+          this._streams.delete(id)
+        }
+        return
+      }
+      default:
+        return // unknown frame types are ignored (forward compatible)
+    }
+  }
+
+  close(reason) {
+    if (this._closed) return
+    this._closed = true
+    const err = reason || new SdkError(ERR.CLOSED, 'mux closed')
+    for (const st of this._streams.values()) st._end(err)
+    this._streams.clear()
+  }
+}
+// ---- web/sdk/rpc.js ----
+// rpc.js — drive 协议 v1 客户端（4 个方法：hello / share.get / blob.open / ping）。
+// 一条 mux 流一个请求：首帧 = 4 字节大端长度 + UTF-8 JSON（与 core.WriteMsg 同格式）；
+// 成功响应首帧 `{"ok":true,...平铺}`；错误 `{"ok":false,"code":"...","msg":"..."}`；
+// blob.open 的首帧之后同一流直接跟 n 字节原始数据（无长度帧）。
+
+const PROTOCOL_VERSION = 1
+const MAX_MSG = 1 << 20 // core.MaxMsg
+const BODY_CHUNK = 256 * 1024
+
+/** encodeMsg(obj) -> Uint8Array：4 字节大端长度前缀 + UTF-8 JSON（= Go core.WriteMsg 字节）。 */
+function encodeMsg(obj) {
+  const body = new TextEncoder().encode(JSON.stringify(obj))
+  if (body.length === 0) throw new SdkError(ERR.PROTOCOL, 'empty message')
+  if (body.length > MAX_MSG) throw new SdkError(ERR.PROTOCOL, `message too large: ${body.length} > ${MAX_MSG}`)
+  const out = new Uint8Array(4 + body.length)
+  new DataView(out.buffer).setUint32(0, body.length)
+  out.set(body, 4)
+  return out
+}
+
+/** ByteReader：在 MuxStream（块级 read()）上做定长 / 长度前缀读取。 */
+class ByteReader {
+  constructor(stream) {
+    this.stream = stream
+    this.buf = EMPTY_BYTES
+    this.ended = false
+  }
+
+  async _more() {
+    if (this.ended) return false
+    const chunk = await this.stream.read()
+    if (chunk === null || chunk === undefined) {
+      this.ended = true
+      return false
+    }
+    if (chunk.length) this.buf = this.buf.length ? concatBytes(this.buf, chunk) : chunk
+    return true
+  }
+
+  async readExact(n) {
+    if (!Number.isInteger(n) || n < 0) throw new SdkError(ERR.PROTOCOL, `bad read length: ${n}`)
+    while (this.buf.length < n) {
+      if (!(await this._more())) throw new SdkError(ERR.TRUNCATED, `stream ended after ${this.buf.length}/${n} bytes`)
+    }
+    const out = this.buf.slice(0, n)
+    this.buf = this.buf.length === n ? EMPTY_BYTES : this.buf.slice(n)
+    return out
+  }
+
+  /** readSome(max) -> Uint8Array(1..max) | null(EOF)。 */
+  async readSome(max) {
+    while (this.buf.length === 0) {
+      if (this.ended) return null
+      const chunk = await this.stream.read()
+      if (chunk === null || chunk === undefined) {
+        this.ended = true
+        return null
+      }
+      if (chunk.length) this.buf = chunk
+    }
+    if (this.buf.length > max) {
+      const out = this.buf.slice(0, max)
+      this.buf = this.buf.slice(max)
+      return out
+    }
+    const out = this.buf
+    this.buf = EMPTY_BYTES
+    return out
+  }
+
+  /** readMsg() -> 解析一帧 4 字节长度前缀 + JSON。 */
+  async readMsg() {
+    const hdr = await this.readExact(4)
+    const len = new DataView(hdr.buffer, hdr.byteOffset, 4).getUint32(0)
+    if (len === 0) throw new SdkError(ERR.PROTOCOL, 'empty frame')
+    if (len > MAX_MSG) throw new SdkError(ERR.PROTOCOL, `frame too large: ${len} > ${MAX_MSG}`)
+    const body = await this.readExact(len)
+    let obj
+    try {
+      obj = JSON.parse(new TextDecoder().decode(body))
+    } catch (e) {
+      throw new SdkError(ERR.PROTOCOL, 'bad json frame: ' + ((e && e.message) || e))
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new SdkError(ERR.PROTOCOL, 'frame is not an object')
+    return obj
+  }
+}
+
+/** BlobBodyReader：blob.open 首帧之后的 n 字节原始数据；read() 至多返回一块，null = 读完。 */
+class BlobBodyReader {
+  constructor(reader, stream, remain) {
+    this.reader = reader
+    this.stream = stream
+    this.remain = remain
+    this.closed = false
+  }
+
+  async read() {
+    if (this.remain <= 0) return null
+    const chunk = await this.reader.readSome(Math.min(this.remain, BODY_CHUNK))
+    if (chunk === null) throw new SdkError(ERR.TRUNCATED, `blob stream ended with ${this.remain} bytes missing`)
+    this.remain -= chunk.length
+    return chunk
+  }
+
+  close() {
+    if (this.closed) return
+    this.closed = true
+    try {
+      this.stream.end()
+    } catch {}
+  }
+}
+
+/** RpcClient：复用一条 Mux；每次调用 openStream() 开一条新流。 */
+class RpcClient {
+  constructor(mux, opts = {}) {
+    if (!mux) throw new TypeError('RpcClient: mux required')
+    this.mux = mux
+    this.token = opts.token || ''
+    this.caps = Array.isArray(opts.caps) && opts.caps.length ? opts.caps.slice() : ['sha256', 'range']
+    this.seq = 0
+    this.node = null
+    this.scope = ''
+    this.closed = false
+  }
+
+  _nextId() {
+    this.seq = (this.seq + 1) >>> 0
+    if (this.seq === 0) this.seq = 1
+    return this.seq
+  }
+
+  async _call(m, p) {
+    if (this.closed) throw new SdkError(ERR.CLOSED, 'rpc client is closed')
+    const st = this.mux.openStream()
+    try {
+      const req = { v: PROTOCOL_VERSION, m, id: this._nextId() }
+      if (p !== undefined) req.p = p
+      await st.write(encodeMsg(req))
+      const reader = new ByteReader(st)
+      const head = await reader.readMsg()
+      if (head.ok !== true) {
+        throw new SdkError(head.code || ERR.INTERNAL, head.msg || `${m} failed`, { method: m })
+      }
+      return { result: head, reader, stream: st }
+    } catch (e) {
+      st.reset(e instanceof SdkError ? e : undefined)
+      throw e
+    }
+  }
+
+  async hello() {
+    const p = { v: PROTOCOL_VERSION, caps: this.caps }
+    if (this.token) p.token = this.token
+    const { result, stream } = await this._call('hello', p)
+    const node = result.node
+    if (!node || typeof node !== 'object' || typeof node.nodeId !== 'string') {
+      stream.end()
+      throw new SdkError(ERR.PROTOCOL, 'hello: response missing node.nodeId')
+    }
+    this.node = {
+      nodeId: node.nodeId,
+      proto: typeof node.proto === 'string' ? node.proto : '',
+      caps: Array.isArray(node.caps) ? node.caps.slice() : [],
+    }
+    this.scope = typeof result.scope === 'string' ? result.scope : ''
+    stream.end()
+    return { node: this.node, scope: this.scope }
+  }
+
+  async shareGet() {
+    const { result, stream } = await this._call('share.get', {})
+    stream.end()
+    const snap = result.snapshot
+    if (!snap || typeof snap !== 'object' || !Array.isArray(snap.collections)) {
+      throw new SdkError(ERR.PROTOCOL, 'share.get: missing snapshot.collections')
+    }
+    return snap
+  }
+
+  async blobOpen(sha, opts = {}) {
+    const off = Number(opts.off) || 0
+    const n = Number(opts.n) || 0
+    const { result, reader, stream } = await this._call('blob.open', { sha, off, n })
+    const header = {
+      sha: result.sha,
+      size: Number(result.size) || 0,
+      off: Number(result.off) || 0,
+      n: Number(result.n) || 0,
+    }
+    if (typeof header.sha !== 'string') {
+      stream.end()
+      throw new SdkError(ERR.PROTOCOL, 'blob.open: response missing sha')
+    }
+    if (header.n < 0) {
+      stream.end()
+      throw new SdkError(ERR.PROTOCOL, `blob.open: negative n ${header.n}`)
+    }
+    return { header, body: new BlobBodyReader(reader, stream, header.n) }
+  }
+
+  async ping() {
+    const t0 = Date.now()
+    const { stream } = await this._call('ping', {})
+    stream.end()
+    return Date.now() - t0
+  }
+
+  close() {
+    this.closed = true
+  }
+}
+// ---- web/sdk/signal.js ----
+// signal.js — PeerJS-compatible signaling WebSocket subset (OPEN / OFFER / ANSWER / CANDIDATE / HEARTBEAT / LEAVE / ERROR).
+// 我们不用 PeerJS 库，只走它的信令协议（与 net/peerjs.go 的 buildPeerJSURL / pjMessage 对齐）。
+
+const PEERJS_KEY = 'peerjs'
+const PEERJS_VERSION = '1.5.2'
+
+function payloadText(p) {
+  if (p == null) return ''
+  return typeof p === 'string' ? p : JSON.stringify(p)
+}
+
+/** buildSignalUrl(signal, {id, token}) -> ws(s)://<host>/peerjs?key=peerjs&id=&token=&version=1.5.2 */
+function buildSignalUrl(signal, opts = {}) {
+  let b = String(signal || '').trim().replace(/\/+$/, '')
+  if (!b) throw new SdkError(ERR.NO_SIGNAL, 'empty signaling address')
+  if (b.startsWith('https://')) b = 'wss://' + b.slice('https://'.length)
+  else if (b.startsWith('http://')) b = 'ws://' + b.slice('http://'.length)
+  else if (!b.startsWith('ws://') && !b.startsWith('wss://')) {
+    if (b.includes('://')) throw new SdkError(ERR.INVITE, 'unsupported signaling scheme: ' + b)
+    b = 'wss://' + b
+  }
+  if (!/\/peerjs$/.test(b)) b += '/peerjs'
+  const qs = [
+    'key=' + encodeURIComponent(opts.key || PEERJS_KEY),
+    'id=' + encodeURIComponent(opts.id || ''),
+    'token=' + encodeURIComponent(opts.token || ''),
+    'version=' + encodeURIComponent(opts.version || PEERJS_VERSION),
+  ].join('&')
+  return b + (b.includes('?') ? '&' : '?') + qs
+}
+
+/**
+ * Signaling：connect() 等到服务端 OPEN 才 resolve；之后按 HEARTBEAT 间隔发 {type:"HEARTBEAT"}。
+ * onSignal(type, src, payload) 收到 OFFER/ANSWER/CANDIDATE/LEAVE；onClose(err) 连接关闭时回调。
+ */
+class Signaling {
+  constructor(url, opts = {}) {
+    this.url = url
+    const Impl = opts.WebSocketImpl || globalThis.WebSocket
+    if (typeof Impl !== 'function') throw new SdkError(ERR.NO_WS, 'WebSocket is not available in this environment')
+    this._Impl = Impl
+    this.heartbeatMs = opts.heartbeatMs || 5000
+    this.openTimeoutMs = opts.openTimeoutMs || 15000
+    this.onSignal = opts.onSignal || null
+    this.onClose = opts.onClose || null
+    this.onError = opts.onError || null
+    this.ws = null
+    this.closed = false
+    this._hbTimer = null
+  }
+
+  connect() {
+    return new Promise((resolve, reject) => {
+      let ws
+      try {
+        ws = new this._Impl(this.url)
+      } catch (e) {
+        reject(new SdkError(ERR.CONNECT, 'cannot open signaling websocket: ' + ((e && e.message) || e)))
+        return
+      }
+      this.ws = ws
+      try {
+        ws.binaryType = 'arraybuffer'
+      } catch {}
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        this._shutdown()
+        reject(new SdkError(ERR.TIMEOUT, `signaling OPEN timeout after ${this.openTimeoutMs}ms`))
+      }, this.openTimeoutMs)
+      const settle = (err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (err) reject(err)
+        else resolve(this)
+      }
+      ws.onmessage = (ev) => {
+        let m
+        try {
+          m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data))
+        } catch {
+          return
+        }
+        if (!m || typeof m.type !== 'string') return
+        if (!settled) {
+          if (m.type === 'OPEN') {
+            settle(null)
+            this._startHeartbeat()
+          } else if (m.type === 'ERROR' || m.type === 'ID-TAKEN') {
+            settle(new SdkError(ERR.SIGNAL, `${m.type}: ${payloadText(m.payload)}`))
+            this._shutdown()
+          }
+          return
+        }
+        this._dispatch(m)
+      }
+      ws.onerror = () => {
+        if (!settled) settle(new SdkError(ERR.CONNECT, 'signaling websocket error'))
+      }
+      ws.onclose = () => {
+        if (!settled) {
+          settle(new SdkError(ERR.CONNECT, 'signaling closed before OPEN'))
+          return
+        }
+        this._handleClose(null)
+      }
+    })
+  }
+
+  _dispatch(m) {
+    switch (m.type) {
+      case 'OFFER':
+      case 'ANSWER':
+      case 'CANDIDATE':
+      case 'LEAVE': {
+        const sig = m.payload && typeof m.payload === 'object' ? m.payload : {}
+        if (typeof this.onSignal === 'function') {
+          try {
+            this.onSignal(m.type, m.src || '', sig)
+          } catch (e) {
+            if (typeof this.onError === 'function') this.onError(e)
+          }
+        }
+        return
+      }
+      case 'ERROR':
+        if (typeof this.onError === 'function') this.onError(new SdkError(ERR.SIGNAL, payloadText(m.payload)))
+        return
+      default:
+        return // HEARTBEAT acks etc.
+    }
+  }
+
+  /** send(type, dst, payload) -> boolean（ws 未 OPEN 时返回 false，不抛）。 */
+  send(type, dst, payload) {
+    const ws = this.ws
+    if (this.closed || !ws || ws.readyState !== 1) return false
+    const m = { type }
+    if (dst) m.dst = dst
+    if (payload !== undefined) m.payload = payload
+    try {
+      ws.send(JSON.stringify(m))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  _startHeartbeat() {
+    if (this._hbTimer) return
+    this._hbTimer = setInterval(() => {
+      this.send('HEARTBEAT', '', undefined)
+    }, this.heartbeatMs)
+    // Node：别让心跳定时器拖住进程退出（浏览器里 setInterval 返回数字，没有 unref）。
+    if (this._hbTimer && typeof this._hbTimer.unref === 'function') this._hbTimer.unref()
+  }
+
+  _handleClose(err) {
+    if (this.closed) return
+    this.closed = true
+    if (this._hbTimer) {
+      clearInterval(this._hbTimer)
+      this._hbTimer = null
+    }
+    if (typeof this.onClose === 'function') {
+      try {
+        this.onClose(err)
+      } catch {}
+    }
+  }
+
+  _shutdown() {
+    this.closed = true
+    if (this._hbTimer) {
+      clearInterval(this._hbTimer)
+      this._hbTimer = null
+    }
+    const ws = this.ws
+    if (ws) {
+      try {
+        ws.close()
+      } catch {}
+    }
+  }
+
+  close() {
+    this._shutdown()
+  }
+}
+// ---- web/sdk/rtc.js ----
+// rtc.js — browser is the offerer: RTCPeerConnection + createDataChannel('drive', {ordered:true}) → OFFER → ANSWER → DC open.
+// 信令 payload 与 net/peerjs.go 的 pjSignal 对齐：
+//   OFFER/ANSWER: {type:"data", connectionId, label, metadata, reliable, serialization, sdp:{type,sdp}}
+//   CANDIDATE:    {type:"data", connectionId, candidate:{candidate,sdpMid,sdpMLineIndex,usernameFragment}}
+// 我们只接受来自 pin 在 invite 里的 nodeId（src）与本次 connectionId 的信令。
+
+const OFFER_METADATA = 'p2pd/1;proto=classic'
+const DEFAULT_ICE_SERVERS = Object.freeze([
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+])
+
+function randomId(bytes = 8) {
+  const b = new Uint8Array(bytes)
+  const c = globalThis.crypto
+  if (c && typeof c.getRandomValues === 'function') c.getRandomValues(b)
+  else for (let i = 0; i < bytes; i++) b[i] = Math.floor(Math.random() * 256)
+  let s = ''
+  for (let i = 0; i < b.length; i++) s += b[i].toString(16).padStart(2, '0')
+  return s
+}
+
+/**
+ * establish({ signaling, nodeId, iceServers?, timeoutMs?, RTCPeerConnectionImpl?, connectionId?, metadata?, label? })
+ *   -> Promise<{ pc, dc, connectionId, label, close() }>（DC open 时 resolve；失败/超时 reject ERR_CONNECT）。
+ */
+function establish(opts = {}) {
+  return new Promise((resolve, reject) => {
+    const PC = opts.RTCPeerConnectionImpl || globalThis.RTCPeerConnection
+    if (typeof PC !== 'function') {
+      reject(new SdkError(ERR.NO_RTC, 'RTCPeerConnection is not available'))
+      return
+    }
+    const signaling = opts.signaling
+    if (!signaling || typeof signaling.send !== 'function') {
+      reject(new SdkError(ERR.CONNECT, 'establish: signaling is required'))
+      return
+    }
+    const timeoutMs = Number(opts.timeoutMs) || 15000
+    const connectionId = opts.connectionId || randomId(8)
+    const metadata = opts.metadata || OFFER_METADATA
+    const label = opts.label || 'drive'
+
+    let pc = null
+    let dc = null
+    let done = false
+    let remoteState = 'none' // none | setting | ready
+    const pendingCands = []
+    const timer = setTimeout(() => finish(new SdkError(ERR.CONNECT, `webrtc connect timeout after ${timeoutMs}ms`)), timeoutMs)
+
+    function finish(err, value) {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (err) {
+        try {
+          if (pc && typeof pc.close === 'function') pc.close()
+        } catch {}
+        reject(err)
+        return
+      }
+      resolve(value)
+    }
+
+    const closeAll = () => {
+      try {
+        if (dc && typeof dc.close === 'function') dc.close()
+      } catch {}
+      try {
+        if (pc && typeof pc.close === 'function') pc.close()
+      } catch {}
+    }
+
+    try {
+      pc = new PC({ iceServers: opts.iceServers || DEFAULT_ICE_SERVERS })
+      dc = pc.createDataChannel(label, { ordered: true })
+    } catch (e) {
+      finish(new SdkError(ERR.CONNECT, 'createDataChannel failed: ' + ((e && e.message) || e)))
+      return
+    }
+    try {
+      dc.binaryType = 'arraybuffer'
+    } catch {}
+
+    dc.onopen = () => {
+      if (done) return
+      finish(null, { pc, dc, connectionId, label, close: closeAll })
+    }
+
+    pc.onicecandidate = (ev) => {
+      if (done) return
+      const c = ev && ev.candidate
+      if (!c) return
+      const init = typeof c.toJSON === 'function' ? c.toJSON() : c
+      if (!init || !init.candidate) return
+      const cand = {
+        candidate: init.candidate,
+        sdpMid: init.sdpMid == null ? null : init.sdpMid,
+        sdpMLineIndex: init.sdpMLineIndex == null ? null : init.sdpMLineIndex,
+      }
+      if (init.usernameFragment != null) cand.usernameFragment = init.usernameFragment
+      signaling.send('CANDIDATE', opts.nodeId, { type: 'data', connectionId, candidate: cand })
+    }
+
+    pc.onconnectionstatechange = () => {
+      const st = pc.connectionState
+      if (!done && (st === 'failed' || st === 'closed')) finish(new SdkError(ERR.CONNECT, `webrtc connection ${st}`))
+    }
+
+    const onSignal = (type, src, sig) => {
+      if (src && opts.nodeId && src !== opts.nodeId) return // pin: 只信 invite 里的 nodeID
+      if (sig && sig.connectionId && sig.connectionId !== connectionId) return
+      if (type === 'LEAVE') {
+        if (!done) finish(new SdkError(ERR.CONNECT, 'peer sent LEAVE'))
+        return
+      }
+      if (done) return
+      if (type === 'ANSWER') {
+        if (remoteState !== 'none') return
+        const sdp = sig && sig.sdp && sig.sdp.sdp
+        if (!sdp) return
+        remoteState = 'setting'
+        Promise.resolve(pc.setRemoteDescription({ type: 'answer', sdp }))
+          .then(() => {
+            remoteState = 'ready'
+            const queued = pendingCands.splice(0)
+            for (const cand of queued) Promise.resolve(pc.addIceCandidate(cand)).catch(() => {})
+          })
+          .catch((e) => {
+            remoteState = 'none'
+            finish(new SdkError(ERR.CONNECT, 'setRemoteDescription failed: ' + ((e && e.message) || e)))
+          })
+      } else if (type === 'CANDIDATE') {
+        const c = sig && sig.candidate
+        if (!c || !c.candidate) return
+        const init = {
+          candidate: c.candidate,
+          sdpMid: c.sdpMid == null ? null : c.sdpMid,
+          sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex,
+        }
+        if (c.usernameFragment != null) init.usernameFragment = c.usernameFragment
+        if (remoteState !== 'ready') {
+          pendingCands.push(init)
+          return
+        }
+        Promise.resolve(pc.addIceCandidate(init)).catch(() => {})
+      }
+    }
+    signaling.onSignal = onSignal
+
+    Promise.resolve()
+      .then(async () => {
+        const offer = await pc.createOffer()
+        await pc.setLocalDescription(offer)
+        const sdp = (pc.localDescription && pc.localDescription.sdp) || offer.sdp
+        const sent = signaling.send('OFFER', opts.nodeId, {
+          type: 'data',
+          connectionId,
+          label,
+          metadata,
+          reliable: true,
+          serialization: 'binary',
+          sdp: { type: 'offer', sdp },
+        })
+        if (sent === false) throw new SdkError(ERR.CONNECT, 'signaling is not open; cannot send OFFER')
+      })
+      .catch((e) => {
+        finish(e instanceof SdkError ? e : new SdkError(ERR.CONNECT, 'createOffer failed: ' + ((e && e.message) || e)))
+      })
+  })
+}
+// ---- web/sdk/save.js ----
+// save.js — 校验保存：showSaveFilePicker 流式写盘；没有 API 时 Blob 回退（校验通过才触发下载）。
+// 两条路径都边收边算增量 SHA-256，整文件 sha 与 size 都对上才算成功（不符 → ERR_SHA_MISMATCH）。
+
+/** defaultSaveEnv() — 默认真实浏览器环境（测试可注入假 env）。 */
+function defaultSaveEnv() {
+  const g = globalThis
+  return {
+    showSaveFilePicker: typeof g.showSaveFilePicker === 'function' ? g.showSaveFilePicker.bind(g) : null,
+    document: g.document || null,
+    URL: g.URL || null,
+    Blob: g.Blob || null,
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+  }
+}
+
+/**
+ * saveStream({ body, sha, size, name, onProgress?, env? })
+ *   body.read() -> Promise<Uint8Array|null>；返回 { bytes, shaOk:true, name, via:'fsa'|'blob' }。
+ * FSA 路径：createWritable() 先写临时区，close() 才提交；所以在 close() 之前比对 sha，不符则 abort() 丢弃。
+ */
+async function saveStream(opts = {}) {
+  const body = opts.body
+  const env = opts.env || defaultSaveEnv()
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null
+  if (!body || typeof body.read !== 'function') throw new SdkError(ERR.PROTOCOL, 'saveStream: body reader required')
+  const expected = String(opts.sha || '').toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(expected)) throw new SdkError(ERR.PROTOCOL, 'saveStream: expected sha256 (64 hex) required')
+  const total = Number(opts.size)
+  const hasTotal = Number.isFinite(total) && total >= 0
+  const fileName = String(opts.name || 'download')
+  const hash = new Sha256()
+  let done = 0
+  const report = (phase) => {
+    if (!onProgress) return
+    try {
+      onProgress({ phase, done, total: hasTotal ? total : done })
+    } catch {}
+  }
+  const mismatch = (got) =>
+    new SdkError(ERR.SHA_MISMATCH, `sha256 mismatch: got ${got} (${done} bytes), want ${expected} (${hasTotal ? total : '?'} bytes)`)
+
+  if (typeof env.showSaveFilePicker === 'function') {
+    const handle = await env.showSaveFilePicker({ suggestedName: fileName })
+    const writable = await handle.createWritable()
+    let closed = false
+    try {
+      for (;;) {
+        const chunk = await body.read()
+        if (chunk === null || chunk === undefined) break
+        if (!chunk.length) continue
+        hash.update(chunk)
+        await writable.write(chunk)
+        done += chunk.length
+        report('download')
+      }
+      const got = hash.digestHex()
+      if ((hasTotal && done !== total) || got !== expected) throw mismatch(got)
+      await writable.close()
+      closed = true
+      report('done')
+      return { bytes: done, shaOk: true, name: fileName, via: 'fsa' }
+    } catch (e) {
+      if (!closed) {
+        try {
+          await writable.abort()
+        } catch {}
+      }
+      throw e
+    }
+  }
+
+  // ---- Blob 回退：先收齐、校验通过、再触发下载 ----
+  const BlobCtor = env.Blob || globalThis.Blob
+  if (typeof BlobCtor !== 'function') throw new SdkError(ERR.UNSUPPORTED_SAVE, 'no way to save: showSaveFilePicker/Blob unavailable')
+  if (!env.URL || typeof env.URL.createObjectURL !== 'function') throw new SdkError(ERR.UNSUPPORTED_SAVE, 'URL.createObjectURL unavailable')
+  const doc = env.document
+  if (!doc || typeof doc.createElement !== 'function') throw new SdkError(ERR.UNSUPPORTED_SAVE, 'document unavailable for Blob download')
+  const chunks = []
+  for (;;) {
+    const chunk = await body.read()
+    if (chunk === null || chunk === undefined) break
+    if (!chunk.length) continue
+    hash.update(chunk)
+    chunks.push(chunk)
+    done += chunk.length
+    report('download')
+  }
+  const got = hash.digestHex()
+  if ((hasTotal && done !== total) || got !== expected) throw mismatch(got)
+  const blob = new BlobCtor(chunks, { type: 'application/octet-stream' })
+  const url = env.URL.createObjectURL(blob)
+  const a = doc.createElement('a')
+  a.href = url
+  a.download = fileName
+  a.rel = 'noopener'
+  if (doc.body && typeof doc.body.appendChild === 'function') doc.body.appendChild(a)
+  try {
+    a.click()
+  } finally {
+    if (doc.body && typeof doc.body.removeChild === 'function') {
+      try {
+        doc.body.removeChild(a)
+      } catch {}
+    }
+  }
+  const revoke = () => {
+    try {
+      env.URL.revokeObjectURL(url)
+    } catch {}
+  }
+  if (typeof env.setTimeout === 'function') env.setTimeout(revoke, 1000)
+  else revoke()
+  report('done')
+  return { bytes: done, shaOk: true, name: fileName, via: 'blob', downloaded: true }
+}
+// ---- web/sdk/index.js ----
+// index.js — connect(uri, opts) → Client（web/sdk facade，见 docs/spec/modules.md §9）。
+//   const client = await connect('p2pdrive://<nodeID>?s=...&t=...', { onProgress })
+//   client.node / client.scope / client.share() / client.open(path, {off}) / client.save(path, {name, onProgress}) / client.close()
+
+
+function baseName(p) {
+  const s = String(p || '')
+  const i = s.lastIndexOf('/')
+  return i >= 0 ? s.slice(i + 1) : s
+}
+
+/** findEntry(snapshot, 'collection/entrypath') -> { collection, path, sha, size }（path 是合集内相对路径）。 */
+function findEntry(snapshot, path) {
+  const s = String(path || '')
+  const i = s.indexOf('/')
+  if (i <= 0 || i === s.length - 1) throw new SdkError(ERR.NOT_FOUND, `path must look like "collection/entrypath": "${s}"`)
+  const col = s.slice(0, i)
+  const ep = s.slice(i + 1)
+  const collections = (snapshot && Array.isArray(snapshot.collections) && snapshot.collections) || []
+  const c = collections.find((x) => x && x.name === col)
+  const e = c && Array.isArray(c.entries) ? c.entries.find((x) => x && x.path === ep) : null
+  if (!e) throw new SdkError(ERR.NOT_FOUND, `entry not found: "${s}"`)
+  return { collection: col, path: e.path, sha: e.sha, size: Number(e.size) || 0 }
+}
+
+/**
+ * connect(uri, opts) -> Promise<Client>
+ * opts: {
+ *   onProgress?,            // ({phase:'connect'|'hello'|'share'|'download'|'done'|'closed', ...})
+ *   token? / invite.token   // 来自 invite 的 t=
+ *   caps?,                  // hello caps，默认 ['sha256','range']
+ *   iceServers?,            // 覆盖默认 STUN 列表
+ *   env?,                   // 注入 saveStream 环境（测试用）
+ *   WebSocket?, RTCPeerConnection?,   // 注入实现（测试用）
+ *   signalTimeoutMs?, connectTimeoutMs?, heartbeatMs?, peerId?, signalToken?, connectionId?, metadata?
+ * }
+ */
+async function connect(uri, opts = {}) {
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null
+  const emit = (p) => {
+    if (!onProgress) return
+    try {
+      onProgress(p)
+    } catch {}
+  }
+  const invite = typeof uri === 'string' ? parseInvite(uri) : uri
+  if (!invite || typeof invite !== 'object' || typeof invite.nodeId !== 'string') {
+    throw new SdkError(ERR.INVITE, 'connect: uri must be a p2pdrive:// invite')
+  }
+  if (!invite.signal) {
+    throw new SdkError(ERR.NO_SIGNAL, 'invite has no signaling address (s=); a browser cannot dial directly (d=)')
+  }
+
+  const peerId = opts.peerId || 'web-' + randomId(8)
+  const signalToken = opts.signalToken || randomId(8)
+  const url = buildSignalUrl(invite.signal, { id: peerId, token: signalToken })
+  emit({ phase: 'connect', step: 'signal', nodeId: invite.nodeId })
+  const signaling = new Signaling(url, {
+    WebSocketImpl: opts.WebSocket,
+    heartbeatMs: opts.heartbeatMs,
+    openTimeoutMs: opts.signalTimeoutMs,
+  })
+  await signaling.connect()
+
+  emit({ phase: 'connect', step: 'rtc', nodeId: invite.nodeId })
+  let conn
+  try {
+    conn = await establish({
+      signaling,
+      nodeId: invite.nodeId,
+      iceServers: opts.iceServers,
+      timeoutMs: opts.connectTimeoutMs,
+      RTCPeerConnectionImpl: opts.RTCPeerConnection,
+      connectionId: opts.connectionId,
+      metadata: opts.metadata,
+    })
+  } catch (e) {
+    try {
+      signaling.close()
+    } catch {}
+    throw e
+  }
+  emit({ phase: 'connect', step: 'open', done: true, nodeId: invite.nodeId })
+
+  const mux = new Mux({
+    send: (frame) => {
+      if (!conn.dc || conn.dc.readyState === 'closed' || conn.dc.readyState === 'closing') {
+        throw new SdkError(ERR.CLOSED, 'data channel is closed')
+      }
+      conn.dc.send(frame)
+    },
+  })
+  let client = null
+  const abortConn = (err) => {
+    const e =
+      err instanceof SdkError ? err : new SdkError(ERR.CLOSED, String((err && err.message) || err || 'data channel closed'))
+    try {
+      mux.close(e)
+    } catch {}
+    if (client) client._abort(e)
+  }
+  conn.dc.onmessage = (ev) => {
+    const data = ev && ev.data
+    if (data && typeof data.arrayBuffer === 'function') {
+      data.arrayBuffer().then(
+        (ab) => {
+          try {
+            mux.handleData(ab)
+          } catch (err) {
+            abortConn(err)
+          }
+        },
+        (err) => abortConn(err),
+      )
+      return
+    }
+    try {
+      mux.handleData(data)
+    } catch (err) {
+      abortConn(err)
+    }
+  }
+  conn.dc.onclose = () => {
+    abortConn(new SdkError(ERR.CLOSED, 'data channel closed'))
+  }
+
+  const rpc = new RpcClient(mux, { token: invite.token || '', caps: opts.caps })
+  emit({ phase: 'hello', nodeId: invite.nodeId })
+  try {
+    await rpc.hello()
+  } catch (e) {
+    try {
+      mux.close(e)
+    } catch {}
+    try {
+      conn.close()
+    } catch {}
+    try {
+      signaling.close()
+    } catch {}
+    throw e
+  }
+  client = new Client({ invite, rpc, mux, conn, signaling, opts, emit, peerId })
+  emit({ phase: 'hello', done: true, nodeId: invite.nodeId, node: client.node, scope: client.scope })
+  return client
+}
+
+class Client {
+  constructor({ invite, rpc, mux, conn, signaling, opts, emit, peerId }) {
+    this.invite = invite
+    this.rpc = rpc
+    this.mux = mux
+    this.conn = conn
+    this.signaling = signaling
+    this.peerId = peerId
+    this._opts = opts || {}
+    this._emit = emit
+    this._snapshot = null
+    this._closed = false
+    this._abortErr = null
+  }
+
+  get node() {
+    return this.rpc.node
+  }
+
+  get scope() {
+    return this.rpc.scope
+  }
+
+  get closed() {
+    return this._closed
+  }
+
+  _ensureOpen() {
+    if (this._closed) throw new SdkError(ERR.CLOSED, 'client is closed')
+    if (this._abortErr) throw this._abortErr
+  }
+
+  _abort(err) {
+    if (this._closed) return
+    this._abortErr =
+      err instanceof SdkError ? err : new SdkError(ERR.CLOSED, String((err && err.message) || err || 'connection closed'))
+    try {
+      this.rpc.close()
+    } catch {}
+    try {
+      this.mux.close(this._abortErr)
+    } catch {}
+  }
+
+  /** share() -> Promise<ShareSnapshot>{ version, collections:[{name, entries:[{path,sha,size}]}] } */
+  async share() {
+    this._ensureOpen()
+    this._emit({ phase: 'share', nodeId: this.invite.nodeId })
+    const snap = await this.rpc.shareGet()
+    this._snapshot = snap
+    this._emit({ phase: 'share', done: true, nodeId: this.invite.nodeId, version: snap.version, collections: snap.collections.length })
+    return snap
+  }
+
+  async _resolve(path) {
+    this._ensureOpen()
+    if (!this._snapshot) await this.share()
+    return findEntry(this._snapshot, path)
+  }
+
+  /** open(path, {off}) -> Promise<ReadableStream<Uint8Array>>（blob.open 原始字节流） */
+  async open(path, opts = {}) {
+    const off = Number(opts.off) || 0
+    const e = await this._resolve(path)
+    if (off < 0 || off > e.size) throw new SdkError(ERR.RANGE, `open: off ${off} out of range (size ${e.size})`)
+    const { body } = await this.rpc.blobOpen(e.sha, { off, n: 0 })
+    let finished = false
+    const finish = () => {
+      if (finished) return
+      finished = true
+      try {
+        body.close()
+      } catch {}
+    }
+    return new ReadableStream({
+      async pull(controller) {
+        try {
+          const chunk = await body.read()
+          if (chunk === null) {
+            finish()
+            controller.close()
+          } else {
+            controller.enqueue(chunk)
+          }
+        } catch (err) {
+          finished = true
+          try {
+            body.close()
+          } catch {}
+          controller.error(err)
+        }
+      },
+      cancel() {
+        finish()
+      },
+    })
+  }
+
+  /** save(path, {name?, onProgress?}) -> Promise<{bytes, shaOk:true}>；sha/size 不符 reject ERR_SHA_MISMATCH。 */
+  async save(path, opts = {}) {
+    const e = await this._resolve(path)
+    const fileName = opts.name || baseName(e.path)
+    const meta = { path: `${e.collection}/${e.path}`, name: fileName, sha: e.sha, size: e.size }
+    const onP = (q) => {
+      if (typeof opts.onProgress === 'function') {
+        try {
+          opts.onProgress(q)
+        } catch {}
+      }
+      this._emit(q)
+    }
+    const { body } = await this.rpc.blobOpen(e.sha, { off: 0, n: 0 })
+    onP({ phase: 'download', ...meta, done: 0, total: e.size })
+    try {
+      const res = await saveStream({
+        body,
+        sha: e.sha,
+        size: e.size,
+        name: fileName,
+        env: this._opts.env,
+        onProgress: (q) => onP({ ...meta, ...q }),
+      })
+      onP({ phase: 'done', ...meta, done: res.bytes, total: e.size, shaOk: true })
+      return { bytes: res.bytes, shaOk: true }
+    } finally {
+      try {
+        body.close()
+      } catch {}
+    }
+  }
+
+  async ping() {
+    this._ensureOpen()
+    return this.rpc.ping()
+  }
+
+  close() {
+    if (this._closed) return
+    this._closed = true
+    try {
+      this.rpc.close()
+    } catch {}
+    try {
+      this.mux.close(new SdkError(ERR.CLOSED, 'client closed'))
+    } catch {}
+    try {
+      this.conn.close()
+    } catch {}
+    try {
+      this.signaling.close()
+    } catch {}
+    this._emit({ phase: 'closed', nodeId: this.invite.nodeId })
+  }
+}
+// ==== sdk:end ====
+
+// ---- panel ui ----
+(function panelUi() {
+  const $ = (id) => document.getElementById(id)
+  const ui = { client: null, snapshot: null }
+  const hasFsa = typeof window.showSaveFilePicker === 'function'
+  $('saveMode').textContent = hasFsa
+    ? '保存方式：流式写盘（File System Access）+ 增量 sha256 校验'
+    : '保存方式：内存 Blob 回退（校验通过后自动下载）'
+
+  function fmtSize(n) {
+    const v = Number(n) || 0
+    if (v < 1024) return v + ' B'
+    const units = ['KB', 'MB', 'GB', 'TB']
+    let x = v
+    let i = -1
+    do { x /= 1024; i++ } while (x >= 1024 && i < units.length - 1)
+    return x.toFixed(x >= 100 ? 0 : 1) + ' ' + units[i]
+  }
+
+  function setStatus(text, kind) {
+    const el = $('status')
+    el.textContent = text
+    el.className = 'status' + (kind ? ' ' + kind : '')
+  }
+
+  function inviteFromHash() {
+    const raw = location.hash.replace(/^#/, '')
+    if (!raw.startsWith('u=')) return ''
+    const v = raw.slice(2)
+    try { return decodeURIComponent(v) } catch { return v }
+  }
+
+  function progressText(p) {
+    switch (p.phase) {
+      case 'connect':
+        return p.step === 'signal' ? '连接信令…' : p.step === 'rtc' ? '建立 WebRTC 连接…' : '数据通道已打开'
+      case 'hello':
+        return p.done ? 'hello 握手完成' : 'hello 握手…'
+      case 'share':
+        return p.done ? `共享清单已加载（${p.collections} 个合集）` : '读取共享清单…'
+      case 'download':
+        return `下载 ${p.name || ''} ${fmtSize(p.done)} / ${fmtSize(p.total)}`
+      case 'done':
+        return `完成 ${p.name || ''}（${fmtSize(p.done)}，sha256 校验通过）`
+      case 'closed':
+        return '连接已关闭'
+      default:
+        return ''
+    }
+  }
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag)
+    if (cls) n.className = cls
+    if (text != null) n.textContent = text
+    return n
+  }
+
+  function renderSnapshot(snap) {
+    const root = $('list')
+    root.textContent = ''
+    const cols = Array.isArray(snap.collections) ? snap.collections : []
+    if (!cols.length) {
+      root.appendChild(el('p', 'muted', '该共享清单为空。'))
+      return
+    }
+    for (const col of cols) {
+      const sec = el('section', 'card col')
+      const head = el('div', 'colhead')
+      head.appendChild(el('h2', null, col.name || '(未命名合集)'))
+      head.appendChild(el('span', 'muted small', `${(col.entries || []).length} 个文件`))
+      sec.appendChild(head)
+      const ul = el('ul', 'entries')
+      for (const entry of col.entries || []) {
+        const li = el('li', 'entry')
+        const info = el('div', 'entryinfo')
+        info.appendChild(el('div', 'path', entry.path))
+        info.appendChild(el('div', 'muted small', `${fmtSize(entry.size)} · sha256 ${String(entry.sha || '').slice(0, 12)}…`))
+        const bar = document.createElement('progress')
+        bar.max = 1
+        bar.value = 0
+        bar.hidden = true
+        const label = el('div', 'muted small', '')
+        const btn = el('button', 'savebtn', '保存')
+        btn.type = 'button'
+        btn.addEventListener('click', () => doSave(col.name, entry, btn, bar, label))
+        const right = el('div', 'entryright')
+        right.appendChild(btn)
+        li.appendChild(info)
+        li.appendChild(right)
+        li.appendChild(bar)
+        li.appendChild(label)
+        ul.appendChild(li)
+      }
+      sec.appendChild(ul)
+      root.appendChild(sec)
+    }
+  }
+
+  async function doSave(colName, entry, btn, bar, label) {
+    const client = ui.client
+    if (!client || btn.disabled) return
+    btn.disabled = true
+    bar.hidden = false
+    bar.max = entry.size || 1
+    bar.value = 0
+    label.textContent = '准备下载…'
+    const name = String(entry.path || '').split('/').pop()
+    try {
+      const res = await client.save(`${colName}/${entry.path}`, {
+        name,
+        onProgress: (p) => {
+          if (p.phase === 'download') {
+            bar.max = p.total || 1
+            bar.value = Math.min(p.done, p.total || p.done)
+            label.textContent = `${fmtSize(p.done)} / ${fmtSize(p.total)}`
+          } else if (p.phase === 'done') {
+            bar.value = bar.max
+            label.textContent = `已保存并校验 sha256 · ${fmtSize(p.done)}`
+          }
+        },
+      })
+      label.textContent = (hasFsa ? '已保存并校验 sha256' : '校验通过，已触发下载') + ` · ${fmtSize(res.bytes)}`
+    } catch (e) {
+      if (e && e.name === 'AbortError') label.textContent = '已取消保存'
+      else label.textContent = `失败：${(e && e.code) || 'ERR'} ${(e && e.message) || e}`
+    } finally {
+      btn.disabled = false
+    }
+  }
+
+  async function doConnect(uri) {
+    const raw = String(uri || '').trim()
+    if (!raw) {
+      setStatus('请先粘贴邀请链接。', 'err')
+      return
+    }
+    if (ui.client) {
+      try { ui.client.close() } catch {}
+      ui.client = null
+    }
+    ui.snapshot = null
+    $('list').textContent = ''
+    $('connectBtn').disabled = true
+    $('nodeLine').textContent = '连接中…'
+    setStatus('连接中…', 'busy')
+    try {
+      const client = await connect(raw, {
+        onProgress: (p) => {
+          const t = progressText(p)
+          if (t) setStatus(t, p.phase === 'done' ? 'ok' : 'busy')
+        },
+      })
+      ui.client = client
+      $('nodeLine').textContent = `节点 ${client.node.nodeId} · 协议 ${client.node.proto || 'classic'} · 权限 ${client.scope || '-'}`
+      const snap = await client.share()
+      ui.snapshot = snap
+      renderSnapshot(snap)
+      setStatus(`已连接 · 快照 ${snap.version || '-'}`, 'ok')
+    } catch (e) {
+      $('nodeLine').textContent = '未连接'
+      setStatus(`连接失败：${(e && e.code) || 'ERR'} ${(e && e.message) || e}`, 'err')
+    } finally {
+      $('connectBtn').disabled = false
+    }
+  }
+
+  $('connectBtn').addEventListener('click', () => doConnect($('invite').value))
+  $('invite').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') doConnect($('invite').value)
+  })
+  window.addEventListener('hashchange', () => {
+    const inv = inviteFromHash()
+    if (inv) {
+      $('invite').value = inv
+      doConnect(inv)
+    }
+  })
+
+  const initial = inviteFromHash()
+  if (initial) {
+    $('invite').value = initial
+    doConnect(initial)
+  }
+})()
+</script>
+</body>
+</html>
