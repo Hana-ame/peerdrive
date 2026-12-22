@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   go:
-    name: go (gofmt / build / vet / test / check-deps)
+    name: go (deps / gofmt / build / vet / test / check-deps)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +23,12 @@ jobs:
         with:
           go-version: "stable"
           cache: false
+      - name: deps (go mod tidy)
+        # 依赖自适应：lane 新 import 的外部包由本步按需补 require/go.sum（只改 CI 工作区，不回写仓库）。
+        # 合流后由 Integrator 把 CI 算出的 go.mod/go.sum 落库（见 docs/adr/002-dependency-strategy.md）。
+        run: |
+          go mod tidy
+          git --no-pager diff --stat -- go.mod go.sum || true
       - name: gofmt
         run: |
           out="$(gofmt -l .)"
@@ -55,3 +61,20 @@ jobs:
           else
             echo "no web tests yet"
           fi
+
+  e2e:
+    name: e2e (golden: List / Pull / BrowserSave)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: deps (go mod tidy)
+        run: go mod tidy
+      - name: e2e
+        run: bash scripts/e2e.sh
