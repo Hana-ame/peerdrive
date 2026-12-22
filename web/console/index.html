@@ -3,104 +3,242 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>p2pdrive console</title>
+  <meta name="color-scheme" content="light dark">
+  <title>p2pdrive 管理台</title>
   <link rel="stylesheet" href="./console.css">
 </head>
 <body>
   <header class="topbar">
-    <h1>p2pdrive console</h1>
-    <nav id="tabs">
-      <button type="button" data-tab="collections" class="active">合集</button>
+    <div class="brand">
+      <span class="brand-mark">p2p</span>
+      <div>
+        <div class="brand-name">p2pdrive</div>
+        <div class="brand-sub">本地管理台</div>
+      </div>
+    </div>
+    <nav id="tabs" class="tabs" aria-label="主导航">
+      <button type="button" data-tab="collections">合集</button>
       <button type="button" data-tab="share">分享</button>
       <button type="button" data-tab="transfers">传输</button>
       <button type="button" data-tab="node">节点</button>
     </nav>
-    <span id="toast" role="status" aria-live="polite"></span>
+    <div class="top-actions">
+      <span id="conn-badge" class="badge badge-muted" title="节点 API 连接状态">连接中…</span>
+      <button type="button" id="logout-btn" class="btn btn-ghost btn-sm" hidden>退出</button>
+    </div>
   </header>
 
-  <main>
-    <!-- 1. 合集：列表 / 上传 / 删除 -->
-    <section id="screen-collections" class="screen active">
-      <div class="card">
-        <h2>上传到合集</h2>
-        <form id="upload-form" class="row">
-          <label>合集 <input id="upload-collection" placeholder="colA" autocomplete="off" required></label>
-          <label>合集内路径 <input id="upload-path" placeholder="dir/file.bin（留空用文件名）" autocomplete="off"></label>
-          <label>文件 <input id="upload-file" type="file" required></label>
-          <button type="submit" class="primary">上传</button>
-        </form>
-      </div>
-      <div class="card">
-        <div class="card-head">
-          <h2>合集列表</h2>
-          <button type="button" data-refresh="collections">刷新</button>
+  <main class="page">
+    <!-- 1. 合集 -->
+    <section id="screen-collections" class="screen">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h2>上传文件</h2>
+            <span class="hint">浏览器流式上传到节点 CAS</span>
+          </div>
+          <form id="upload-form" class="form">
+            <label>
+              <span>文件</span>
+              <input type="file" id="upload-file" required>
+            </label>
+            <div class="form-row">
+              <label>
+                <span>合集名</span>
+                <input type="text" id="upload-collection" placeholder="media" autocomplete="off" required>
+              </label>
+              <label>
+                <span>合集内路径</span>
+                <input type="text" id="upload-path" placeholder="留空 = 原文件名" autocomplete="off">
+              </label>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary" id="upload-submit">上传并加入</button>
+              <span id="upload-status" class="status-text"></span>
+            </div>
+            <progress id="upload-progress" max="100" value="0" hidden></progress>
+          </form>
         </div>
-        <div id="collections-list"><p class="muted">加载中…</p></div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>登记本机文件</h2>
+            <span class="hint">零拷贝：只记录路径与哈希</span>
+          </div>
+          <form id="ref-form" class="form">
+            <label>
+              <span>节点本机绝对路径</span>
+              <input type="text" id="ref-local-path" placeholder="/mnt/nas/movie.mkv" autocomplete="off" required>
+            </label>
+            <div class="form-row">
+              <label>
+                <span>合集名</span>
+                <input type="text" id="ref-collection" placeholder="media" autocomplete="off" required>
+              </label>
+              <label>
+                <span>合集内路径</span>
+                <input type="text" id="ref-path" placeholder="留空 = 原文件名" autocomplete="off">
+              </label>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary" id="ref-submit">登记引用</button>
+              <span id="ref-status" class="status-text"></span>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h2>合集列表</h2>
+        <button type="button" class="btn btn-ghost btn-sm" data-refresh="collections">刷新</button>
+      </div>
+      <div id="collections-list" class="stack">
+        <div class="card empty">加载中…</div>
       </div>
     </section>
 
-    <!-- 2. 分享：发 token + 复制 invite -->
-    <section id="screen-share" class="screen">
+    <!-- 2. 分享 -->
+    <section id="screen-share" class="screen" hidden>
       <div class="card">
-        <h2>签发 share token</h2>
-        <p class="muted">scope 直接写入 token，决定远端可见范围：<code>colA</code>、<code>colA/dir</code> 或 <code>all</code>。</p>
-        <form id="token-form" class="row">
-          <label>scope <input id="token-scope" placeholder="colA 或 colA/dir（留空 = all）" autocomplete="off"></label>
-          <label>有效期（秒，0 = 永不过期） <input id="token-ttl" type="number" min="0" value="3600"></label>
-          <button type="submit" class="primary">签发</button>
+        <div class="card-head">
+          <h2>签发分享 token</h2>
+          <span class="hint">可见范围只由 token 的 scope 决定</span>
+        </div>
+        <form id="token-form" class="form">
+          <div class="form-row">
+            <label>
+              <span>scope</span>
+              <input type="text" id="token-scope" list="scope-list" value="all" autocomplete="off" required>
+              <datalist id="scope-list">
+                <option value="all"></option>
+              </datalist>
+            </label>
+            <label>
+              <span>有效期（秒，0 = 不过期）</span>
+              <input type="number" id="token-ttl" min="0" step="1" value="3600">
+            </label>
+          </div>
+          <p class="hint">scope 可写合集名（如 <code>media</code>）、合集内路径前缀（如 <code>media/movies</code>）或 <code>all</code>。</p>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="token-submit">签发</button>
+            <span id="token-status" class="status-text"></span>
+          </div>
         </form>
-        <label>token <span class="row"><input id="token-out" class="grow mono" readonly><button type="button" data-copy="token-out">复制</button></span></label>
-        <label>invite URI <span class="row"><input id="token-uri" class="grow mono" readonly><button type="button" data-copy="token-uri">复制</button></span></label>
+
+        <div id="token-result" class="result" hidden>
+          <label>
+            <span>token</span>
+            <div class="copy-row">
+              <textarea id="token-out" rows="2" readonly></textarea>
+              <button type="button" class="btn btn-ghost" data-copy-target="token-out">复制</button>
+            </div>
+          </label>
+          <label>
+            <span>invite URI</span>
+            <div class="copy-row">
+              <textarea id="token-uri" rows="3" readonly></textarea>
+              <button type="button" class="btn btn-ghost" data-copy-target="token-uri">复制</button>
+            </div>
+          </label>
+        </div>
       </div>
     </section>
 
-    <!-- 3. 传输：jobs + SSE 进度 -->
-    <section id="screen-transfers" class="screen">
-      <div class="card">
-        <h2>从 invite 拉取</h2>
-        <form id="transfer-form" class="row">
-          <label>invite URI <input id="transfer-uri" class="grow mono" placeholder="p2pdrive://<nodeID>?s=…&t=…&d=…" autocomplete="off" required></label>
-          <label>远端路径 <input id="transfer-path" placeholder="colA/dir/file.bin" autocomplete="off" required></label>
-          <label>保存目录 <input id="transfer-out" placeholder="/path/to/out" autocomplete="off" required></label>
-          <button type="submit" class="primary">开始传输</button>
-        </form>
-      </div>
+    <!-- 3. 传输 -->
+    <section id="screen-transfers" class="screen" hidden>
       <div class="card">
         <div class="card-head">
-          <h2>传输任务</h2>
-          <button type="button" data-refresh="transfers">刷新</button>
+          <h2>从 invite 拉取</h2>
+          <span class="hint">由本节点向对端发起 P2P 传输</span>
         </div>
-        <table>
-          <thead>
-            <tr><th>ID</th><th>路径</th><th>状态</th><th>进度</th><th>目标</th><th></th></tr>
-          </thead>
-          <tbody id="jobs-body">
-            <tr><td colspan="6" class="muted">加载中…</td></tr>
-          </tbody>
-        </table>
+        <form id="transfer-form" class="form">
+          <label>
+            <span>invite URI</span>
+            <input type="text" id="transfer-uri" class="mono" placeholder="p2pdrive://<nodeId>?s=...&t=..." autocomplete="off" required>
+          </label>
+          <div class="form-row">
+            <label>
+              <span>远端路径</span>
+              <input type="text" id="transfer-path" placeholder="movies/movie.mkv" autocomplete="off" required>
+            </label>
+            <label>
+              <span>本机保存目录</span>
+              <input type="text" id="transfer-out" placeholder="./downloads" autocomplete="off" required>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="transfer-submit">开始拉取</button>
+            <span id="transfer-status" class="status-text"></span>
+          </div>
+        </form>
+      </div>
+
+      <div class="section-head">
+        <h2>传输任务</h2>
+        <button type="button" class="btn btn-ghost btn-sm" data-refresh="transfers">刷新</button>
+      </div>
+      <div class="card table-card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>状态</th>
+                <th>路径</th>
+                <th>进度</th>
+                <th>目标</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="jobs-body">
+              <tr><td colspan="5" class="empty-cell">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
-    <!-- 4. 节点：nodeId / proto / invite -->
-    <section id="screen-node" class="screen">
+    <!-- 4. 节点 -->
+    <section id="screen-node" class="screen" hidden>
       <div class="card">
         <div class="card-head">
-          <h2>节点信息</h2>
-          <button type="button" data-refresh="node">刷新</button>
+          <h2>本节点</h2>
+          <button type="button" class="btn btn-ghost btn-sm" data-refresh="node">刷新</button>
         </div>
-        <dl class="kv">
-          <dt>nodeId</dt><dd id="node-id" class="mono">-</dd>
-          <dt>proto</dt><dd id="node-proto">-</dd>
-          <dt>caps</dt><dd id="node-caps">-</dd>
-          <dt>signal</dt><dd id="node-signal">-</dd>
-          <dt>directAddr</dt><dd id="node-direct">-</dd>
-          <dt>secret</dt><dd id="node-secret">-</dd>
+        <dl id="node-info" class="kv">
+          <div class="empty">加载中…</div>
         </dl>
-        <label>本节点 invite <span class="row"><input id="node-invite" class="grow mono" readonly><button type="button" data-copy="node-invite">复制</button></span></label>
       </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>本节点 invite</h2>
+          <span class="hint">仅含节点地址，不含分享 token</span>
+        </div>
+        <div class="copy-row">
+          <textarea id="node-invite" rows="3" readonly></textarea>
+          <button type="button" class="btn btn-ghost" data-copy-target="node-invite">复制</button>
+        </div>
+      </div>
+      <p class="footnote">管理台与节点 API 运行在同一进程、同一监听地址；不额外保存文件，也不持有节点密钥。</p>
     </section>
   </main>
 
+  <div id="login-overlay" class="overlay" hidden>
+    <form id="login-form" class="login-card" autocomplete="off">
+      <div class="brand-mark">p2p</div>
+      <h2>管理员登录</h2>
+      <p class="hint">当前节点已开启 <code>admin token</code> 保护。</p>
+      <label>
+        <span>admin token</span>
+        <input type="password" id="login-token" required autofocus>
+      </label>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" id="login-submit">进入管理台</button>
+        <span id="login-error" class="status-text status-error"></span>
+      </div>
+    </form>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="./console.js"></script>
 </body>
 </html>

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Hana-ame/peerdrive/api"
 	"github.com/Hana-ame/peerdrive/blob"
+	"github.com/Hana-ame/peerdrive/core"
 	"github.com/Hana-ame/peerdrive/identity"
 	"github.com/Hana-ame/peerdrive/library"
 	peernet "github.com/Hana-ame/peerdrive/net"
@@ -37,7 +38,7 @@ func cmdServe(args []string) int {
 	var f serveFlags
 	fs := newFlagSet("serve")
 	fs.StringVar(&f.storage, "storage", defaultStorage(), "storage directory")
-	fs.StringVar(&f.api, "api", envDefault("P2PDRIVE_API", "127.0.0.1:7460"), "local api listen address")
+	fs.StringVar(&f.api, "api", envDefault("P2PDRIVE_API", "127.0.0.1:7460"), "local api + management web listen address")
 	fs.StringVar(&f.signal, "signal", defaultSignal(), "signaling URL (empty disables signaling)")
 	fs.StringVar(&f.proto, "proto", envDefault("P2PDRIVE_PROTO", "quic"), "transport: quic|hy2|classic")
 	fs.IntVar(&f.bandwidth, "bandwidth", 0, "hy2 bandwidth in Mbps (required when -proto hy2)")
@@ -141,7 +142,7 @@ func runServe(ctx context.Context, f serveFlags) error {
 		NodeInfo: func() api.NodeStatus {
 			return api.NodeStatus{
 				Proto:      f.proto,
-				Caps:       []string{"sha256", "range"},
+				Caps:       []string{"sha256", "range", core.ChunkCaps},
 				Signal:     f.signal,
 				DirectAddr: link.Addr(),
 				SecretSet:  f.secret != "",

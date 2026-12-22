@@ -4,6 +4,13 @@
 
 ### Added
 
+- **MVP-1 节点原生分块（branch `1214-chunk`，pre-release）**：
+  - `core/chunk.go`：`Chunk` / `FileManifest` / `ChunkManifestParams` / `ChunkManifestResult` / `ChunkOpenParams` / `ChunkOpenHeader`，常量 `ChunkSize=1 MiB`、`ChunkCaps="chunk.v1"`、分页默认 256 / 最大 1024；`ProtocolVersion` 保持 1。
+  - `blob`：`schema.sql` 新增 `file_manifest` / `file_chunk`（`chunk_sha` 索引）；`Put/PutNamed` 改为按 1 MiB 分块写 chunk CAS + manifest（blob 行每 256 块短事务）；`PutRef` 单遍流式计算完整 sha + 块 sha 并写 manifest（零拷贝）；新增 `Manifest` / `ManifestPage` / `Segments` / `OpenChunk`；`Open/Stat/Has` 透明拼装 chunked 文件，旧整文件 blob 虚拟单 chunk；ref 外部文件缺失/变更所有入口 `NOT_FOUND`（不回退 manifest）；CAS 优先清/跳过外部引用。
+  - `rpc`：可选 `ChunkStore` 接口（`ManifestPage` / `OpenChunk`）；`NewServer` 在 Store 实现它时向 `hello.caps` 追加 `chunk.v1`（旧 fakeStore caps 仍为 `["sha256","range"]`）；新增 `x.chunk.manifest`（分页、按 `(scope, fileSha)` 鉴权）与 `x.chunk.open`（header + 原始字节，禁裸 chunk_sha 查询）；`Client` 新增 `ChunkManifest` / `FetchManifest` / `OpenChunk` / `HasCap`。
+  - `transfer`：新增 `ChunkSource` / `ChunkTask` / `ChunkFetcher`（默认并发 4、尝试上限 3；`.part.state` 位图续传 + 原子 rename；状态缺失/不匹配截断清空重来；`io.LimitReader(N+1)` 防超大流/OOM；错误分级重试；空文件显式 0 字节分支；整文件 sha 校验后原子改名）；旧顺序 `Manager` 不变。
+  - `cmd/p2pdrive`：`serve` 的 caps 增加 `chunk.v1`；新增 `manifest <file_sha> [--json]` 与 `segments <chunk_sha>` 本地查询命令；`ingest` 默认 ref 与 `--copy` 走新分块 manifest 存储。
+  - 文档：`约定.md`、`docs/spec/{data-model,wire,modules}.md`、`docs/cli.md`、`README.md`、`STATUS.md`、`docs/adr/003-mvp1-chunking.md` 补齐分块模型、协议、CLI 与边界。
 - `cmd/p2pdrive` 接线：`serve` 组装 key/gate/blob/library/transfer/net/rpc/api 并启动 P2P accept 与本地 API/console；`id`、`ingest`、`token` 本地可用；`ls`、`pull` 走真实 `ParseInvite → net.Dial → rpc.Dial → share.get`，`ls --json` 输出 `{"snapshot": ...}`，`pull` 经 `transfer.Manager` 断点续传与整文件校验。
 - `cmd/p2pdrive/adapters.go`：`rpcStore` / `rpcGate` / `apiLibrary` / `apiTransfer` 端口适配，`peerRegistry` + `apiPeerResolver` 让 `POST /api/transfers` 可经 active rpc.Client 拉取远端 blob。
 - `blob` 外部引用：单表 `blob` 增加 `ext_path` / `ext_mtime`；新增 `Store.PutRef(filePath, name)`（流式 sha256 + 规范绝对路径登记，不复制进 `blobs/`）；`resolvePath`/`openResolved` 统一解析并校验外部文件 size/mtime，未登记/变更/缺失返回 `NOT_FOUND`；CAS 优先且保留普通 `Put` 行为。
@@ -15,7 +22,8 @@
 
 ### Changed
 
-- `p2pdrive ingest` 默认改为原地引用（`PutRef`，不复制字节、不写入 `blobs/`），输出带 `mode=ref`；新增 `--copy` 显式复制进 CAS（输出 `mode=copy`），`--ref` 保留兼容（默认 true，`--ref=false` 等价 `--copy`）。
+- `blob` 索引从单 `blob` 表升级为 `blob` + `file_manifest` + `file_chunk`（节点内部存储升级；未正式部署，不做旧库迁移）；`Put/PutRef` 默认生成 `FileManifest`，`Stat/Open/Has` 对 chunked 文件透明兼容，协议与 `ShareSnapshot` 不变。
+- `p2pdrive ingest` 默认改为原地引用（`PutRef`，不复制字节、不写入 `blobs/`），输出带 `mode=ref`；新增 `--copy` 显式复制进 CAS（输出 `mode=copy`），`--ref` 保留兼容（默认 true，`--ref=false` 等价 `--copy`）。两种模式均写分块 manifest。
 - 移除本地默认共享范围 `share.json`、`p2pdrive share set/show` 命令及 `GET/PUT /api/share` 接口；远端可见范围只由 token 的 `scope` 决定，避免“默认范围”与实际鉴权不一致造成误解。
 - 本地 API `POST /api/ingest` 的 JSON `localPath` 模式改为 `Store.PutRef` 原地引用；原始字节流上传模式仍走 `Store.Put`（必须落盘保存字节）。
 - `serve` / `token` / `id` 的 `--signal` 默认值改为公共 PeerJS `wss://0.peerjs.com`（`P2PDRIVE_SIGNAL` 可覆盖，`--signal ""` 可关闭）；`id` 新增 `--signal` 参数。
@@ -25,6 +33,7 @@
 
 - GitHub Actions `ci` run `51123233065`（commit `8efbdaf`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿（`go` 含新增 CLI 接线及 `cli_test.go` 用例）。
 - GitHub Actions `ci` run `51126962042`（commit `01a9d9e`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿（含外部引用 `blob`/CLI 测试）。
+- 分支 CI：`1214-chunk` run `51149875179`、`1214-console` run `51149951699`、`1214-web-console` run `51140594634` 三个 job 全绿；合并后以 `1214` 最新 run 为准。
 
 ## v0.1.0-mvp0 — 2026-12-23
 

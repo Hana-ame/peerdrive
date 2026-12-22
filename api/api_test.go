@@ -863,18 +863,37 @@ func TestConsoleStaticHosting(t *testing.T) {
 	const loop = "127.0.0.1:40016"
 
 	s := New(Deps{ConsoleDir: dir})
-	rec := doJSON(t, s.Handler(), http.MethodGet, "/console/", "", loop, nil)
+	rec := doJSON(t, s.Handler(), http.MethodGet, "/", "", loop, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("console status = %d, body = %s", rec.Code, rec.Body.String())
+		t.Fatalf("root ui status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), "console") {
-		t.Fatalf("console body = %q", rec.Body.String())
+		t.Fatalf("root ui body = %q", rec.Body.String())
 	}
 
-	// Static files go through the same auth middleware as /api/*.
+	// Legacy /console/ redirects to the root UI.
+	rec = doJSON(t, s.Handler(), http.MethodGet, "/console/", "", loop, nil)
+	if rec.Code != http.StatusMovedPermanently {
+		t.Fatalf("legacy console status = %d, want 301", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/" {
+		t.Fatalf("legacy console location = %q, want /", loc)
+	}
+
+	// With a token, the root UI still loads (so the browser can show a login
+	// form), while API calls remain protected.
 	sTok := New(Deps{ConsoleDir: dir, Token: "abc"})
+	rec = doJSON(t, sTok.Handler(), http.MethodGet, "/", "", loop, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("root ui with token status = %d, want 200", rec.Code)
+	}
+	rec = doJSON(t, sTok.Handler(), http.MethodGet, "/api/node", "", loop, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api without token status = %d, want 401", rec.Code)
+	}
+	// Legacy /console/ stays behind authMiddleware.
 	rec = doJSON(t, sTok.Handler(), http.MethodGet, "/console/", "", loop, nil)
 	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("console without token status = %d, want 401", rec.Code)
+		t.Fatalf("legacy console without token status = %d, want 401", rec.Code)
 	}
 }

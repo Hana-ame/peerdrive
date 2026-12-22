@@ -25,11 +25,11 @@ web/sdk ──(纯 JS，镜像 core 的类型与 4 个方法)──► rpc 协�
 
 | 模块 | 状态 | 并发模型 |
 |---|---|---|
-| `blob` | 磁盘 CAS + SQLite（`blob` 单表） | `database/sql` 池；每 `Put`/`Open` 独立 |
+| `blob` | 磁盘 chunk CAS + SQLite（`blob` + `file_manifest` + `file_chunk`） | `database/sql` 单连接（`SetMaxOpenConns(1)`，短事务）；每 `Put`/`Open` 独立 |
 | `net` | 1 个 `Link`：信令 WS + 每个 peer 1 条 `Session` | 每会话 1 个 accept 循环 + 每流 1 个 goroutine |
 | `identity` | 1 个 Ed25519 key 文件 + `Gate`（无状态） | 无锁 |
 | `library` | `collections/*.json`（**不做内存缓存**，每次读盘） | 写用临时文件 + rename；process-safe |
-| `transfer` | `map[jobID]Job` + 取消 context | 每任务 1 goroutine，默认并发 2 |
+| `transfer` | `map[jobID]Job` + 取消 context；`ChunkFetcher` 无状态（任务级并发） | 每任务 1 goroutine，默认并发 2；ChunkFetcher 默认并发 4 |
 | `rpc` | 每会话 `caller`（hello 后固定） | 每流 1 goroutine |
 | `api` | `http.Server` + SSE 订阅者表 | 标准 `net/http` |
 | `web` | 浏览器内 client | 单线程事件循环 |
@@ -53,9 +53,39 @@ web/sdk ──(纯 JS，镜像 core 的类型与 4 个方法)──► rpc 协�
 ```
 core/
   types.go    Hash / Entry / Collection / ShareSnapshot / NodeInfo
-  wire.go     4 个方法的入参/回包 struct + WriteMsg / ReadMsg
+  chunk.go    Chunk / FileManifest / ChunkManifestParams/Result / ChunkOpenParams/Header
+  wire.go     4 个核心方法的入参/回包 struct + WriteMsg / ReadMsg
   errors.go   ErrCode 常量 + Error + E() + CodeOf()
   hash.go     ValidHash()
+```
+
+### API（分块契约常量与类型）
+
+```go
+const (
+	ChunkCaps                = "chunk.v1" // hello.caps 能力位
+	ChunkSize                = 1 << 20    // 第一版固定 1 MiB
+	ChunkManifestPageDefault = 256
+	ChunkManifestPageMax     = 1024
+)
+
+type Chunk struct {
+	Index int   `json:"i"`
+	Off   int64 `json:"off"`
+	N     int64 `json:"n"`
+	Sha   Hash  `json:"sha"`
+}
+type FileManifest struct {
+	FileSha    Hash    `json:"fileSha"`
+	Size       int64   `json:"size"`
+	ChunkSize  int64   `json:"chunkSize"`
+	ChunkCount int     `json:"chunkCount"`
+	Chunks     []Chunk `json:"chunks"`
+}
+type ChunkManifestParams struct { FileSha Hash `json:"fileSha"`; After int `json:"after,omitempty"`; Limit int `json:"limit,omitempty"` }
+type ChunkManifestResult struct { FileSha Hash `json:"fileSha"`; Size, ChunkSize int64; ChunkCount int; Chunks []Chunk; Next int }
+type ChunkOpenParams struct { FileSha Hash `json:"fileSha"`; Index int `json:"idx"` }
+type ChunkOpenHeader struct { FileSha Hash `json:"fileSha"`; Index int `json:"idx"`; Sha Hash `json:"sha"`; Size int64 `json:"size"` }
 ```
 
 ### API
@@ -185,8 +215,9 @@ func ReadMsg(r io.Reader, v any) error
 
 ```
 blob/
-  store.go     Open / Put / PutRef / Open / Stat / Has / Close
-  schema.sql   CREATE TABLE blob(...) 含 ext_path / ext_mtime
+  store.go     Open / Put / PutRef / Open / Stat / Has / Manifest / ManifestPage / Segments / OpenChunk / Close
+  schema.sql   blob + file_manifest + file_chunk（含 ext_path / ext_mtime、chunk_sha 索引）
+  index_sql.go SQLite 索引实现（单连接；短事务）
 ```
 
 ### API
@@ -201,63 +232,78 @@ type Info struct {
 	AddedAt int64  // unix 秒
 	ExtPath string `json:"-"` // 非空：外部引用绝对路径
 }
+type Segment struct {
+	FileSha  core.Hash
+	Index    int
+	Off      int64
+	N        int64
+	ChunkSha core.Hash
+}
 
-type Store struct{ /* root, db */ }
+type Store struct{ /* root, blobs, tmp, idx */ }
 
 func Open(root string) (*Store, error) // 建 root/{blobs,tmp} + root/blob.db + 建表
 func (s *Store) Close() error
 
-func (s *Store) Put(r io.Reader) (core.Hash, int64, error)
+func (s *Store) Put(r io.Reader) (core.Hash, int64, error)        // copy 模式：1 MiB 分块写 CAS + manifest
 func (s *Store) PutNamed(r io.Reader, name string) (core.Hash, int64, error)
-func (s *Store) PutRef(filePath, name string) (core.Hash, int64, error)
-func (s *Store) Open(sha core.Hash, off, n int64) (io.ReadCloser, error)
+func (s *Store) PutRef(filePath, name string) (core.Hash, int64, error) // ref 模式：零拷贝 + manifest
+func (s *Store) Open(sha core.Hash, off, n int64) (io.ReadCloser, error) // 透明兼容 chunked/ref/legacy
 func (s *Store) Stat(sha core.Hash) (Info, error)
 func (s *Store) Has(sha core.Hash) bool
+func (s *Store) Manifest(fileSha core.Hash) (core.FileManifest, error)
+func (s *Store) ManifestPage(fileSha core.Hash, after, limit int) (core.ChunkManifestResult, error)
+func (s *Store) Segments(chunkSha core.Hash) ([]Segment, error)
+func (s *Store) OpenChunk(fileSha core.Hash, idx int) (core.Chunk, io.ReadCloser, error)
 ```
 
 ### 实现方式
 
-**磁盘布局**：`<root>/blobs/<sha[:2]>/<sha>`；临时文件 `<root>/tmp/<rand>.part`（与 blobs 同卷，保证 rename 原子）。`<root>/blob.db`：
+**SQLite 表**（详见 `docs/spec/data-model.md`；单连接 `SetMaxOpenConns(1)`，`blob` 批量 upsert 与 `file_manifest` 写入都用短事务，绝不在写大文件时长期持锁）：
 
 ```sql
-PRAGMA journal_mode=WAL;
-PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS blob(
-  sha       TEXT PRIMARY KEY,
-  size      INTEGER NOT NULL,
-  name      TEXT    NOT NULL DEFAULT '',
-  added_at  INTEGER NOT NULL,
-  ext_path  TEXT    NOT NULL DEFAULT '',
-  ext_mtime INTEGER NOT NULL DEFAULT 0
+  sha TEXT PRIMARY KEY, size INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '',
+  added_at INTEGER NOT NULL, ext_path TEXT NOT NULL DEFAULT '', ext_mtime INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS file_manifest(
+  file_sha TEXT PRIMARY KEY, size INTEGER NOT NULL, chunk_size INTEGER NOT NULL,
+  chunk_count INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', added_at INTEGER NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS file_chunk(
+  file_sha TEXT NOT NULL, idx INTEGER NOT NULL, off INTEGER NOT NULL, n INTEGER NOT NULL,
+  chunk_sha TEXT NOT NULL, PRIMARY KEY(file_sha, idx)
+);
+CREATE INDEX IF NOT EXISTS file_chunk_sha ON file_chunk(chunk_sha);
 ```
 
-**Put 流程**：
-1. `tmp := create(tmp/<rand>.part)`；`h := sha256.New()`；`mw := io.MultiWriter(tmp, h)`；1 MiB 缓冲 `io.CopyBuffer`。
-2. `tmp.Sync()` → `Close()` → `final := blobs/<sha[:2]>/<sha>`。
-3. 若 `final` 已存在（去重）→ 删掉 tmp，`size` 用 `os.Stat(final).Size()`，返回；否则 `os.MkdirAll(dir)` → `os.Rename(tmp, final)`。
-4. `INSERT ... ON CONFLICT(sha) DO UPDATE SET ext_path='', ext_mtime=0, size=excluded.size`（保留旧 `name`/`added_at`，CAS 优先）。
-5. 任一步失败：`os.Remove(tmp)`，返回 `core.E(...)`。
+**Put / PutNamed（copy 模式，分块）**：
+1. 用 `io.ReadFull` 以 1 MiB 为单位流式切块，每块算 `chunk_sha` 并写 `blobs/<chunk_sha[:2]>/<chunk_sha>`（tmp→sync→rename，同内容已存在则去重）；同时更新完整文件 sha 与 `chunks`。
+2. chunk 的 `blob` 行每 256 块一个短事务 `putBlobs`；最后写一条 file_sha 的 blob 行（清同内容旧外部引用，CAS 优先）并短事务 `putManifest`（upsert manifest + 删旧 `file_chunk` + 批量插入新行）。
+3. 空文件：`chunk_count=0`，不写 chunk 文件，只写 manifest。
 
-**PutRef 流程（外部引用，零拷贝）**：
+**PutRef 流程（外部引用，零拷贝 + manifest）**：
 1. `filepath.Abs` + `filepath.EvalSymlinks` 得规范绝对路径；打开后确认普通文件。
-2. 同一 fd 上流式 sha256（1 MiB 缓冲），哈希前后核对 size/mtime，并确认路径仍指向同一文件。
-3. `INSERT ... ON CONFLICT(sha) DO UPDATE ... WHERE blob.ext_path <> ''`：已有 CAS 不覆盖，已有外部引用更新 ext_path/ext_mtime（同 sha 多路径最后一次生效）。
-4. `Open/Stat/Has` 统一先查 CAS，缺失时才回退 DB 的 `ext_path`；打开后校验 fd 的 size/mtime 与登记值，未登记或变更 → `NOT_FOUND`（HTTP 404）。
+2. 同一 fd 以 1 MiB 缓冲流式算完整 sha256 和每块 sha256；哈希前后核对 size/mtime，并确认路径仍指向同一文件。
+3. 若同内容已经是 CAS/chunk manifest（manifest 存在且所有 chunk 文件落盘）则跳过外部引用登记（CAS 优先）；否则 `putRef`（`ON CONFLICT ... WHERE blob.ext_path <> ''`，已有 CAS 不覆盖，已有外部引用更新 ext_path/ext_mtime）并写 manifest。
+4. `Open/Stat/Has/Manifest/ManifestPage/OpenChunk` 统一校验外部文件；未登记、缺失或 size/mtime 变化 → `NOT_FOUND`（HTTP 404），已坏的 ref 不回退 manifest。
 
 **Open(sha, off, n)**：
-1. `core.ValidHash(sha)` 不合法 → `core.ErrBadRequest`（**先验证再拼路径**，这是路径穿越的第一道闸）。
-2. `resolvePath`：CAS 存在则用 CAS；否则只允许 DB 中登记且绝对路径的 `ext_path`。
-3. `openResolved` 打开并用 `f.Stat()` 校验普通文件；外部引用还需 size/mtime 与记录一致。
-4. `off < 0 || off > size` → `core.ErrRange`；`n <= 0` → `n = size - off`；`off+n > size` → clamp `n = size - off`。
-5. `f.Seek(off, 0)` → 返回 `&rangeReader{f: f, r: io.LimitReader(f, n)}`（`Close` 关文件）。
-6. `Stat` 查 DB 行（CAS 无行但有文件仍返回，`AddedAt=0` 兜底）；`Has` 走同一解析与校验逻辑。
+1. `core.ValidHash(sha)` 不合法 → `core.ErrBadRequest`（**先验证再拼路径**，路径穿越第一道闸）。
+2. 先走 `openWholeRange`：`resolvePath` 优先 CAS 整文件，缺失才回退 DB 中登记且绝对路径的 `ext_path`；`openResolved` 打开后用同一 fd 的 `f.Stat()` 校验普通文件与 ext 的 size/mtime。
+3. 若整文件不存在：如果 `blob` 行 `ext_path != ""` 直接返错；否则查 `file_manifest`，由 `openManifestRange` 用 `chunksInRange` 找到覆盖 `[off, off+n)` 的 chunk 并透明拼装（chunk CAS 优先，ref 回退父文件 range）；无 manifest 的旧整文件直接返回原错误。
+4. 越界 → `RANGE`；`n <= 0` → 到末尾；`off+n` 自动 clamp。`Stat` 对 chunked 文件从 manifest 取 size/name/addedAt；`Has` 走同一解析/校验逻辑。
+
+**OpenChunk(fileSha, idx)**：先确认 manifest（无 manifest 时旧整文件虚拟为单 chunk）；验证外部引用未漂移后查 `file_chunk` 行；chunk CAS 命中直接切片读，否则回退父文件外部引用 range（同样 fd size/mtime 校验）；`idx` 越界 → `NOT_FOUND`。
+
+**Manifest / ManifestPage / Segments**：`Manifest` 返回完整清单；`ManifestPage` 按 `after/limit` 分页（默认 256、最大 1024），空文件返回空列表；`Segments(chunkSha)` 通过 `file_chunk_sha` 反查 `{fileSha, idx, off, n}`。
 
 **并发**：`Put` 可并发；同内容并发 Put 都成功（rename 覆盖幂等 + UPSERT）。**v1 不做 Delete / GC**。尚无正式部署，schema 直接最新列，不做旧库迁移。
 
 ### 测试
 
-roundtrip（100 B / 1 MiB / 10 MiB）；去重；range 矩阵（off=0/中间/末尾/越界；n=0/-1/超长）；非法 sha 无法触达磁盘；并发 Put 同内容；外部引用零拷贝/range/未登记不可访问/源文件修改或删除 404/CAS 优先。
+roundtrip（100 B / 1 MiB / 10 MiB）；去重；range 矩阵；非法 sha 无法触达磁盘；并发 Put 同内容；外部引用零拷贝/range/未登记不可访问/源文件修改或删除 404/CAS 优先；多 chunk manifest + 跨块 range + 分页 + `Segments` + ref 分块漂移 404 + 空文件 manifest。
 
 ---
 
@@ -550,6 +596,7 @@ transfer/
   manager.go   Manager / Save / List / Get / Cancel / Wait
   source.go    Source / LocalSource / PeerSource / FindEntry
   save.go      saveOne：续传 / 拷贝 / 校验 / rename
+  chunked.go   ChunkSource / ChunkTask / ChunkFetcher（并发分块 + .part.state 位图续传）
 ```
 
 ### API
@@ -604,6 +651,24 @@ func (m *Manager) Cancel(id string) error
 func (m *Manager) Wait(ctx context.Context, id string) (Job, error) // CLI 等任务结束
 
 func FindEntry(snap core.ShareSnapshot, path string) (core.Entry, error) // path = "collection/entrypath"
+
+// ---- MVP-1 分块下载（多源调度的接口预留；策略不在本仓） ----
+
+type ChunkSource interface {
+	OpenChunk(ctx context.Context, fileSha core.Hash, idx int) (io.ReadCloser, error)
+}
+type ChunkTask struct {
+	Dst         string
+	Manifest    core.FileManifest
+	Concurrency int           // 默认 4
+	MaxAttempts int           // 默认 3
+	Buffer      int           // 默认 256 KiB
+	RetryDelay  time.Duration // 默认 50ms；<0 不等待
+	OnProgress  func(done, total int64)
+}
+type ChunkFetcher struct{ Source ChunkSource }
+
+func (f *ChunkFetcher) Fetch(ctx context.Context, task ChunkTask) error
 ```
 
 ### 实现方式（`saveOne` 状态机）
@@ -622,11 +687,19 @@ queued → running → done
 6. `os.Rename(part, dst)`（Windows/POSIX 都覆盖旧 dst）→ done。
 7. `Save` 同步创建 job（`randHex(4)` 作 ID）并起 goroutine；`Wait` 轮询/等 channel。
 
-**一致性取舍**：续传后重算整文件 sha（多读一遍盘，换来零状态、零分块哈希复杂度）。
+**一致性取舍**：顺序续传后重算整文件 sha（多读一遍盘，换来零状态）；`ChunkFetcher` 用 `.part.state` 位图 + 最终整文件 sha 双保险。
+
+**ChunkFetcher 状态机（`transfer/chunked.go`）**：
+1. **校验 manifest**：`FileSha`/`ChunkSha` 合法，chunk 连续覆盖 `[0, size)`，空文件必须 `chunkCount==0 && len(chunks)==0`。
+2. **空文件显式分支**：直接创建 0 字节 `.part` → sync/close → 原子 rename；删除旧 `.part.state`。
+3. **续传**：读 `.part.state`（`{fileSha,size,chunkSize,chunkCount,bitmap}`）；状态缺失/元数据不匹配/`.part` 大小不等于 `size` → 删除 state，截断清空 `.part` 重来（绝不信任 `.part` 文件大小）；有效则按位图跳过已完成 chunk。状态更新走“写临时文件 → sync → 原子 rename”。
+4. **并发拉取**：默认 4 worker，每 chunk 最多 `MaxAttempts` 次；每次 `Source.OpenChunk(ctx,fileSha,idx)` 后用 `io.LimitReader(rc, chunk.N+1)` 卡死读取上限；长度必须恰好 `N`、sha256 必须等于 `chunk.Sha`（不匹配/长度不符可重试到上限）；`NOT_FOUND`/`UNAUTHORIZED`/`BAD_REQUEST`/`RANGE`/`UNSUPPORTED` 立即失败不重试；成功后 `WriteAt` 落盘、置位图、上报进度。
+5. **收尾**：Sync/Close 后重算整文件 sha256 与 size；不符则删 `.part` 与 `.part.state` 并报错；一致则原子 rename 到 `Dst`，删除 `.part.state`，上报最终进度。取消时保留 `.part` 与已持久化位图。
 
 ### 测试（fake Source 足够，不需要真网络）
 
 - 正常 1 MiB；预置半截 `.part` → 只收剩余字节且 sha 一致；`.part` 比 Size 大 → 重置；源返回错字节 → failed 且 `.part` 被删；`Cancel` → canceled 且 `.part` 保留；`FindEntry` 命中与缺失。
+- ChunkFetcher：位图续传跳过已完成 chunk；无 state 时不信任 `.part` 大小；可重试错误重试到成功；NOT_FOUND 不重试；哈希不匹配重试到上限；无限流被 LimitReader 卡住；空文件显式 0 字节分支；整文件哈希不符清理 `.part`/state；非法 manifest 拒绝。
 
 ---
 
@@ -640,8 +713,8 @@ drive 协议（4 个方法）的服务端与客户端。**一条流一个请求*
 
 ```
 rpc/
-  server.go    Server / ServeSession / handleStream / 方法分发
-  client.go    Client / Dial / ShareGet / BlobOpen / Ping
+  server.go    Server / ServeSession / handleStream / 方法分发（核心 4 + x.chunk.*）
+  client.go    Client / Dial / ShareGet / BlobOpen / Ping / ChunkManifest / FetchManifest / OpenChunk / HasCap
 ```
 
 ### API
@@ -649,13 +722,23 @@ rpc/
 ```go
 package rpc
 
+type Store interface {
+	Stat(sha core.Hash) (StoreInfo, error)
+	Open(sha core.Hash, off, n int64) (io.ReadCloser, error)
+}
+// 可选：store 实现它时 NewServer 自动在 caps 追加 core.ChunkCaps
+type ChunkStore interface {
+	ManifestPage(fileSha core.Hash, after, limit int) (core.ChunkManifestResult, error)
+	OpenChunk(fileSha core.Hash, idx int) (core.Chunk, io.ReadCloser, error)
+}
+
 type Deps struct {
 	NodeID string
 	Proto  string
-	Caps   []string // 默认 ["sha256","range"]
-	Store  *blob.Store
-	Lib    *library.Library
-	Gate   *identity.Gate
+	Caps   []string // 默认 ["sha256","range"]；Store 实现 ChunkStore 时追加 "chunk.v1"
+	Store  Store    // 生产为 *blob.Store（经 cmd 的 rpcStore 适配）
+	Lib    Library
+	Gate   Gate
 	Logger *slog.Logger
 }
 
@@ -666,15 +749,19 @@ func (s *Server) ServeSession(ctx context.Context, sess net.Session) error
 
 type ClientOptions struct {
 	Token string
-	Caps  []string // 默认 ["range"]
+	Caps  []string // 默认 ["range","chunk.v1"]
 }
 
 type Client struct{ /* ... */ }
 func Dial(ctx context.Context, sess net.Session, o ClientOptions) (*Client, error) // 立刻跑 hello
 func (c *Client) Node() core.NodeInfo
 func (c *Client) Scope() string
+func (c *Client) HasCap(name string) bool
 func (c *Client) ShareGet(ctx context.Context) (core.ShareSnapshot, error)
 func (c *Client) BlobOpen(ctx context.Context, sha core.Hash, off, n int64) (io.ReadCloser, error)
+func (c *Client) ChunkManifest(ctx context.Context, fileSha core.Hash, after, limit int) (core.ChunkManifestResult, error)
+func (c *Client) FetchManifest(ctx context.Context, fileSha core.Hash) (core.FileManifest, error)
+func (c *Client) OpenChunk(ctx context.Context, fileSha core.Hash, idx int) (io.ReadCloser, error) // 满足 transfer.ChunkSource
 func (c *Client) Ping(ctx context.Context) (time.Duration, error)
 func (c *Client) Close() error
 ```
@@ -693,6 +780,8 @@ func (c *Client) Close() error
      c. `n2 := n<=0 ? size-off : min(n, size-off)`；
      d. 写 `{ok:true,"sha":...,"size":...,"off":...,"n":n2}`（`core.BlobOpenHeader` 平铺 `ok`）；`io.CopyN(st, rc, n2)`；关流。中段错 → 直接关流（客户端按"读不满 n 字节"判失败）。
    - `ping` → `{ok:true,"t":time.Now().UnixNano()}`。
+   - `x.chunk.manifest` → 解析 `ChunkManifestParams`；Store 不实现 `ChunkStore` → `UNSUPPORTED`；`lib.Allows(caller.Scope, fileSha)` 否 → `NOT_FOUND`；`Store.ManifestPage` → 平铺 `ChunkManifestResult`（空 chunks 归一为 `[]`）。
+   - `x.chunk.open` → 同样鉴权后 `Store.OpenChunk(fileSha, idx)`；写 header `ChunkOpenHeader` 后 `io.CopyN(st, rc, ch.N)`；错误映射与 `blob.open` 一致。
    - 其它 `m`（含未注册的 `x.*`）→ `UNSUPPORTED`。
 4. 写响应统一 helper：成功 `{"ok":true,"<字段>":...}`；失败 `core.ErrorResponse`。
 
@@ -704,7 +793,7 @@ func (c *Client) Close() error
 
 ### 测试
 
-用 `net.Pipe` 做内存 `Stream` + fake `Session`：可单元测试全部方法（**这正是 milestone A 的"内存 Stream 假传输"**）。覆盖：hello 前调其它方法、错 token、越权 sha（NOT_FOUND）、range 边界、服务端断开时客户端读错误的语义。
+用 `net.Pipe` 做内存 `Stream` + fake `Session`：可单元测试全部方法（**这正是 milestone A 的"内存 Stream 假传输"**）。覆盖：hello 前调其它方法、错 token、越权 sha（NOT_FOUND）、range 边界、服务端断开时客户端读错误的语义；分块：`chunk.v1` caps 自动追加、旧 fakeStore 保持两 caps、manifest 分页拼装、OpenChunk 字节、按 `(fileSha, idx)` 的 scope 隔离、旧节点返回 `UNSUPPORTED`。
 
 ---
 
@@ -848,6 +937,7 @@ cmd/p2pdrive/
   main.go     子命令分发
   serve.go    serve：组装 + 启动顺序
   cli.go      ingest / token / id
+  chunk.go    manifest / segments（本地分块查询）
   remote.go   ls / pull（dial 远端：net.Link → rpc.Client → transfer）
 ```
 
@@ -858,8 +948,10 @@ p2pdrive serve  [--storage DIR] [--api 127.0.0.1:7460] [--signal URL] [--proto q
                 [--bandwidth N] [--listen :0] [--max-peers 16] [--secret S] [--admin-token T]
                 [--stun host:port,...]
 p2pdrive id     [--storage DIR]                             # 打印 nodeID + invite
-p2pdrive ingest <file> --storage DIR --collection NAME [--path PATH] [--ref]  # --ref 外部引用零拷贝
+p2pdrive ingest <file> --storage DIR --collection NAME [--path PATH] [--copy]  # 默认外部引用零拷贝；--copy 分块复制进 CAS
 p2pdrive token  --storage DIR --scope colA [--ttl 24h] [--signal URL]  # 打印 token + invite uri
+p2pdrive manifest <file_sha> [--json] [--storage DIR]   # 打印分块清单
+p2pdrive segments <chunk_sha> [--storage DIR]           # 查 chunk 出现在哪些文件片段
 p2pdrive ls     <invite-uri> [--json]
 p2pdrive pull   <invite-uri> <collection/entrypath> --out DIR [--proto quic] [--signal URL]
 ```
@@ -899,7 +991,8 @@ tm := transfer.NewManager(transfer.Options{Sources: []transfer.Source{transfer.P
 id, _ := tm.Save(ctx, path, entry, dst); tm.Wait(ctx, id)   // 进度打到 stderr
 ```
 
-- `ingest` / `token` / `id` 直接开存储（不要求 `serve` 在跑）：`blob.Open` + `library.Open` + `identity`。`--storage` 默认 `~/.p2pdrive`。
+- `ingest` / `token` / `id` / `manifest` / `segments` 直接开存储（不要求 `serve` 在跑）：`blob.Open` + `library.Open` + `identity`。`--storage` 默认 `~/.p2pdrive`。
+- `serve` 的 `/api/node` caps 包含 `chunk.v1`；`rpcStore` 嵌入 `*blob.Store` 自动满足 `rpc.ChunkStore`。
 - flag 用标准库 `flag`（每个子命令一个 `FlagSet`）；env 兜底 `P2PDRIVE_*`；不引 cobra。
 - 退出码：0 成功；1 运行错；2 用法错。
 
