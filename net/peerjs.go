@@ -146,15 +146,11 @@ func dialSignaling(ctx context.Context, broker, id, token string, onSignal func(
 	}
 
 	// 等 OPEN 期间 ctx 取消也要能打断（否则要卡到 15s read deadline）。
-	stopWatch := make(chan struct{})
-	defer close(stopWatch)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = ws.Close()
-		case <-stopWatch:
-		}
-	}()
+	// 注意：返回前必须撤掉看门狗（defer stopWatch）——调用方拿到连接后会 cancel 本次拨号的 ctx，
+	// 没撤掉的看门狗会把刚建好的 ws 关掉（表现为 Dial 立刻报 net: signaling closed）。
+	// context.AfterFunc 的 stop 是确定性的：只要在 ctx 结束前调用，回调一定不会被执行。
+	stopWatch := context.AfterFunc(ctx, func() { _ = ws.Close() })
+	defer stopWatch()
 
 	_ = ws.SetReadDeadline(time.Now().Add(15 * time.Second))
 	for {

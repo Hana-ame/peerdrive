@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	stdnet "net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -403,6 +405,10 @@ func newTestLink(t *testing.T, cfg Config) *Link {
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = "127.0.0.1:0"
+	}
+	if cfg.Logger == nil {
+		// 失败时 go test 会把 stderr 一起打出来，便于在 CI 日志里定位握手卡在哪一步。
+		cfg.Logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	l, err := New(cfg)
 	if err != nil {
