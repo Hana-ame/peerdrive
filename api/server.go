@@ -42,6 +42,7 @@ type TokenIssuer interface {
 // Store is the CAS port (*blob.Store satisfies it).
 type Store interface {
 	Put(r io.Reader) (core.Hash, int64, error)
+	PutRef(filePath, name string) (core.Hash, int64, error)
 }
 
 // Scope is the persisted share scope: roots are "col" or "col/prefix" strings.

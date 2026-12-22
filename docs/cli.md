@@ -6,13 +6,13 @@
 
 | 命令 | 含义 | 改的是什么 |
 |---|---|---|
-| `ingest` | **把本地文件放进某个合集（collection）**，建立 `文件路径 → sha256` 的条目 | 本地 `blob.db` + `collections/<合集>.json` |
+| `ingest` | **把本地文件登记进某个合集（collection）**，建立 `文件路径 → sha256` 的条目（默认原地引用，不复制） | 本地 `blob.db` + `collections/<合集>.json` |
 | `share` | **设置/查看本节点默认共享哪些合集或子目录** | 本地 `share.json` |
 | `token` | **签发一张带 scope 和有效期的访问令牌，并生成邀请 URI** | 无持久化改动；用 `node.key` 签名生成 token |
 
 简单记：
 
-- **ingest = 入库**：文件进入本地 storage，才能被分享。
+- **ingest = 入库**：把文件登记进本地索引（默认只记路径，不搬运文件），之后才能被分享。
 - **share = 设货架**：决定节点默认对外展示的共享范围（`/api/node`、console/panel 等使用）。
 - **token = 发门票**：生成 `p2pdrive://...` 邀请链接，链接里的 token 决定远端能看哪个 scope、到什么时候过期。
 - `share` 和 `token` 通常配合使用（先 `share set`，再 `token --scope`），但 `token` 的 scope 是独立的访问范围；只发某个子目录 token 时，远端只能看到该 scope。
@@ -24,7 +24,7 @@
 - **合集名（collection）**：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，例如 `colA`、`media`、`docs-2026`。
 - **条目路径（entry path）**：合集内相对路径，使用 `/` 分隔；不能以 `/` 开头或结尾、不能含 `..`、不能含 `//`、不能含 Windows 非法字符或保留名；例如 `movies/movie.mkv`、`dir/a.txt`。
 - **sha256**：64 位小写 hex；相同内容自动去重。
-- **外部引用**：`ingest --ref` 只登记外部文件绝对路径和 size/mtime，不复制进 `blobs/`。
+- **默认原地引用**：`ingest` 只登记文件规范绝对路径和 size/mtime，不复制进 `blobs/`；只有显式 `--copy` 才复制进 CAS。
 - **flag 位置**：flag 可以写在位置参数前或后，例如 `p2pdrive ingest a.bin --collection colA` 与 `p2pdrive ingest --collection colA a.bin` 等价（`--` 后的内容按位置参数处理）。
 - **退出码**：`0` 成功；`1` 运行错误（文件、网络、校验等）；`2` 用法错误（缺参数、非法 flag 等）。每个子命令支持 `--help`。
 
@@ -98,45 +98,46 @@ p2pdrive id --storage ./nodeA
 ## 3. `p2pdrive ingest` —— 文件入库
 
 ```bash
-p2pdrive ingest <file> --collection NAME [--path PATH] [--ref] [--storage DIR]
+p2pdrive ingest <file> --collection NAME [--path PATH] [--copy] [--storage DIR]
 ```
 
-把本地文件加入合集；合集不存在会自动创建；同合集同 `--path` 再次 ingest 会替换对应条目。
+把本地文件登记进合集；合集不存在会自动创建；同合集同 `--path` 再次 ingest 会替换对应条目。**默认原地引用，不复制文件**；只有显式加 `--copy` 才把字节复制进 CAS。
 
 | 参数 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
 | `<file>` | 是 | — | 本地文件路径，必须存在且为普通文件 |
 | `--collection NAME` | 是 | — | 目标合集名，满足 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` |
 | `--path PATH` | 否 | `<file>` 的 basename | 合集内条目路径，例如 `movies/movie.mkv`；需通过路径安全校验 |
-| `--ref` | 否 | `false` | 外部引用模式：不复制文件，只登记绝对路径 + size/mtime；零拷贝 |
+| `--copy` | 否 | `false` | 显式复制字节到 `blobs/<sha[:2]>/<sha>`（CAS），不保留外部路径依赖 |
+| `--ref` | 否 | `true` | 兼容旧参数：原地引用（默认行为）；`--ref=false` 等价于 `--copy` |
 | `--storage DIR` | 否 | 通用默认值 | 节点存储目录 |
 
 两种模式：
 
-- **默认（不加 `--ref`）**：流式计算 sha256 并写入 `blobs/<sha[:2]>/<sha>`（CAS），文件有独立副本。输出：
-  ```text
-  ingested <collection>/<path> sha=<64hex> size=<bytes>
-  ```
-- **外部引用（加 `--ref`）**：只计算 sha256 并把规范绝对路径登记进 `blob.db`，不复制文件。输出：
+- **默认（原地引用 / 零拷贝）**：流式计算 sha256，并把规范绝对路径 + size/mtime 登记进 `blob.db`，不复制文件。输出：
   ```text
   ingested <collection>/<path> sha=<64hex> size=<bytes> mode=ref
   ```
-  外部文件规则：
-  - 只有执行过 `--ref` 并成功写入 `blob.db` 的文件才能通过 `Open` / `Stat` / `Has` 访问；未登记的外部路径不会暴露，按 NOT_FOUND（404）处理。
-  - 外部文件被修改（size 或 mtime 变化）或被删除后，读取会返回 NOT_FOUND；需要重新执行 `ingest --ref`，生成新的 sha 并替换同路径 Entry。
+  外部引用规则：
+  - 只有成功写入 `blob.db` 的文件才能通过 `Open` / `Stat` / `Has` 访问；未登记的外部路径不会暴露，按 NOT_FOUND（404）处理。
+  - 外部文件被修改（size 或 mtime 变化）或被删除后，读取会返回 NOT_FOUND；需要重新执行 `ingest <file> ...`，生成新的 sha 并替换同路径 Entry。
   - 外部文件需要是普通文件；路径在登记时解析为规范绝对路径（会解析 symlink）。
-  - 若同一内容已经存在 CAS 副本，CAS 优先；`--ref` 不会覆盖已有 CAS 记录。
+  - 若同一内容已经存在 CAS 副本，CAS 优先；默认引用不会覆盖已有 CAS 记录。
+- **显式复制（加 `--copy`）**：流式计算 sha256 并写入 `blobs/<sha[:2]>/<sha>`（CAS），文件有独立副本。输出：
+  ```text
+  ingested <collection>/<path> sha=<64hex> size=<bytes> mode=copy
+  ```
 
 示例：
 
 ```bash
-# 普通入库（复制进 CAS）
+# 默认：原地引用（零拷贝，文件留在原处）
 p2pdrive ingest ./movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv
-# ingested media/movies/movie.mkv sha=... size=...
-
-# 外部引用（零拷贝，常见于 NAS 大文件）
-p2pdrive ingest /mnt/nas/movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv --ref
 # ingested media/movies/movie.mkv sha=... size=... mode=ref
+
+# 显式复制进 CAS（例如源文件之后要拔掉移动硬盘）
+p2pdrive ingest ./movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv --copy
+# ingested media/movies/movie.mkv sha=... size=... mode=copy
 
 # 不写 --path，默认使用文件名（a.txt）
 p2pdrive ingest ./a.txt --storage ./nodeA --collection docs
@@ -347,10 +348,10 @@ p2pdrive token --storage ./nodeA --scope pics --ttl 2h --signal wss://your-peerj
 # 把 invite URI 给 web/panel/panel.html（或通过 /console/ 生成的 invite）
 ```
 
-### 关于 `--ref` 零拷贝
+### 关于零拷贝引用（默认行为）
 
 ```bash
-p2pdrive ingest /mnt/nas/movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv --ref
+p2pdrive ingest /mnt/nas/movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv
 ```
 
-之后 `share`、`token`、`ls`、`pull`、浏览器下载流程完全不变；区别只是服务端从原始外部路径读取字节。外部文件变更或删除后该条目会 404，重新执行同样的 `ingest --ref` 即可刷新 sha 和 Entry。
+默认只把规范绝对路径 + size/mtime 写入 `blob.db`，文件留在原地，不产生副本；`--ref` 仍可写，但已是默认行为。之后 `share`、`token`、`ls`、`pull`、浏览器下载流程完全不变；服务端从原始外部路径读取字节。外部文件变更或删除后该条目会 404；重新执行同样的 `ingest` 可刷新 sha 和 Entry。如果希望节点不依赖源文件，加 `--copy` 复制进 CAS。

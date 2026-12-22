@@ -168,19 +168,21 @@ func cmdID(args []string) int {
 	return exitOK
 }
 
-// cmdIngest 实现 `p2pdrive ingest <file> --collection NAME [--path PATH] [--ref]`。
-// 默认流式拷贝进 CAS；--ref 只登记外部文件路径（零拷贝，文件后续变更/删除会 404）。
+// cmdIngest 实现 `p2pdrive ingest <file> --collection NAME [--path PATH] [--copy]`。
+// 默认原地引用外部文件（零拷贝，只登记绝对路径 + size/mtime）；文件后续变更/删除会 404。
+// --copy 显式把字节复制进 CAS；--ref 仍被接受（默认 true），--ref=false 等价于 --copy。
 func cmdIngest(args []string) int {
 	fs := newFlagSet("ingest")
 	storage := fs.String("storage", defaultStorage(), "storage directory")
 	collection := fs.String("collection", "", "target collection name")
 	path := fs.String("path", "", "path inside the collection (default: base name of file)")
-	ref := fs.Bool("ref", false, "reference the external file in place instead of copying into CAS")
+	copyFile := fs.Bool("copy", false, "copy bytes into CAS storage instead of referencing the file in place")
+	ref := fs.Bool("ref", true, "reference the external file in place (default; --ref=false copies instead)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() != 1 || *collection == "" {
-		fmt.Fprintln(os.Stderr, "usage: p2pdrive ingest <file> --collection NAME [--path PATH] [--ref] [--storage DIR]")
+		fmt.Fprintln(os.Stderr, "usage: p2pdrive ingest <file> --collection NAME [--path PATH] [--copy] [--storage DIR]")
 		return exitUsage
 	}
 	if !library.ValidName(*collection) {
@@ -210,10 +212,9 @@ func cmdIngest(args []string) int {
 	var (
 		sha  core.Hash
 		size int64
+		mode string
 	)
-	if *ref {
-		sha, size, err = store.PutRef(file, filepath.Base(file))
-	} else {
+	if *copyFile || !*ref {
 		f, oerr := os.Open(file)
 		if oerr != nil {
 			fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", oerr)
@@ -221,6 +222,10 @@ func cmdIngest(args []string) int {
 		}
 		sha, size, err = store.PutNamed(f, filepath.Base(file))
 		_ = f.Close()
+		mode = "copy"
+	} else {
+		sha, size, err = store.PutRef(file, filepath.Base(file))
+		mode = "ref"
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
@@ -231,11 +236,7 @@ func cmdIngest(args []string) int {
 		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
 		return exitError
 	}
-	if *ref {
-		fmt.Printf("ingested %s/%s sha=%s size=%d mode=ref\n", col.Name, entryPath, sha, size)
-	} else {
-		fmt.Printf("ingested %s/%s sha=%s size=%d\n", col.Name, entryPath, sha, size)
-	}
+	fmt.Printf("ingested %s/%s sha=%s size=%d mode=%s\n", col.Name, entryPath, sha, size, mode)
 	return exitOK
 }
 
