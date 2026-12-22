@@ -1,0 +1,35 @@
+# Changelog
+
+## v0.1.0-mvp0 — 2026-12-23
+
+**1214 重构 · MVP-0 合流基线（pre-release）**
+
+### Added
+
+- `core` + `docs/spec/*`（architecture / wire / data-model / security / modules）：10 模块 4 层架构与线上协议 v1 冻结契约。
+- `blob` + `library`：CAS（`storage/<sha[:2]>/<sha>`）+ SQLite 单表索引、合集/共享范围/ShareSnapshot、路径安全与并发锁。
+- `net` + `identity`：PeerJS 兼容 WS 信令、pion/ICE、classic 9B mux、QUIC 默认承载、hy2 可选承载、直连监听、Ed25519 身份/邀请 URI/PSK/HMAC token/Gate。
+- `rpc` + `transfer`：drive 协议 v1 四方法（`hello` / `share.get` / `blob.open` / `ping`），`.part` 续传、整文件 sha256 校验、原子改名、进度与取消。
+- `api` + `web/console`：本地 HTTP JSON + SSE 管理面、console 四屏。
+- `web/sdk` + `web/panel`：零依赖 ESM SDK（sha256 / invite / mux / rpc / signal / rtc / save / client）与单文件 `panel.html`；node 测试 80 项。
+- `cmd/p2pdrive`：单二进制入口与 `serve` / `ls` / `pull` 等子命令 flag 解析骨架。
+- `go.mod` / `go.sum`：Integrator 落库依赖（go 1.26.0；modernc.org/sqlite、pion ice/stun/webrtc、quic-go、hysteria core/v2、gorilla/websocket）。
+- 根目录 `README.md`，补全项目介绍与文档导航。
+
+### Fixed
+
+- `net/peerjs.go`：信令 watchdog 改为 `context.AfterFunc`，返回前确定性撤销，修复 `dialSignaling` 误关刚建好的 WS。
+- `net/net_test.go`：listener 先完成信令注册再拨号；合约测试改为 dialer 先写、流自带 1 字节编号并按 tag 认领，修复 QUIC 懒打开/Accept 顺序导致的超时与数据错配。
+- `net/link.go` + `net/transport_hy2.go`：直连 hy2 改为首个通过口令校验的客户端按需建会话并启动 `Serve`，消除幽灵占位会话；补 `TestLinkDirectHy2` 回归测试。
+- `web/sdk/mux.js` + `web/panel/panel.html`：修复半关闭——对端 FIN 后本端 `end()` 仍发送 CLOSE，避免双向流回程读挂起；同步重建 panel 内联 bundle。
+
+### Verification
+
+- GitHub Actions `ci` run `51114191798`（commit `ea1b500`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿。
+- PR #449–#453 均已合入 `1214`。
+
+### Known limitations
+
+- `cmd/p2pdrive` 的 `serve / ls / pull / ingest / share / token` 尚未完成真实模块接线（当前输出 `not wired yet`）；`scripts/e2e.sh` 三条黄金（List / Pull / BrowserSave）仍为 `PENDING` 骨架。
+- `rpc.Deps` / `api.Deps` 的端口类型适配器仍待对齐；实网 NAT/TURN 端到端联调与性能冒烟未跑。
+- 本版本为 MVP-0 合流基线 pre-release，不建议作为最终用户可用版本分发。

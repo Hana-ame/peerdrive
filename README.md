@@ -1,0 +1,74 @@
+# peerdrive · 1214
+
+私有 P2P 网盘：**分享（share）→ 浏览（browse）→ 校验保存（save）**。
+
+一个节点把本地文件发布成共享清单（Collection + ShareSnapshot），另一端的节点或浏览器通过邀请 URI 直连上来浏览、校验并保存文件；零账号、零中心存储、零重框架。
+
+> 本仓库当前版本是 `1214` orphan 分支上的从零重写（`v0.1.0-mvp0` 为 MVP-0 合流基线预览）。旧 `main` 及其历史只作素材参考，不参与本次代码基线。
+
+## 架构：10 个模块、4 层，依赖只向下
+
+```
+L3 入口   cmd/p2pdrive（单二进制）  api（本地 HTTP+SSE）  web（sdk / panel / console）
+L2 业务   rpc（drive 协议）  library（合集+共享）  transfer（取数/保存）
+L1 适配   blob（CAS+SQLite）  net（信令+打洞+多路流）  identity（Ed25519+token+准入）
+L0 内核   core（类型+线上契约+错误码，仅 stdlib）
+```
+
+核心边界：
+
+- **共享面唯一**：对外只暴露带版本的 `ShareSnapshot`，不暴露本地全量索引。
+- **存储**：CAS 路径 `storage/<sha[:2]>/<sha>`，SQLite 单表 `blob`，无双表/双写。
+- **线上协议 v1**：一条流一个请求，固定 4 方法 `hello / share.get / blob.open / ping`；只加不破。
+- **传输**：`quic`（默认）/ `hy2`（弱网显式启用）/ `classic` 回退；浏览器走 WebRTC DataChannel + 9 字节帧复用。
+- **身份与准入**：Ed25519 nodeID + PSK `secret`（OFFER 先验）+ HMAC `share token`；默认只监听 `127.0.0.1`。
+
+## 模块一览
+
+| 模块 | 层 | 职责 |
+|---|---|---|
+| `core` | L0 | 类型、线上帧、错误码（只 import stdlib） |
+| `blob` | L1 | 内容寻址存储 + SQLite 唯一索引 |
+| `net` | L1 | PeerJS 兼容 WS 信令、pion/ICE、QUIC/hy2/classic 会话与多路流 |
+| `identity` | L1 | Ed25519 身份、invite、PSK、HMAC share token、Gate |
+| `library` | L2 | 合集增删改、共享范围 → ShareSnapshot、路径安全 |
+| `transfer` | L2 | `.part` 续传、整文件 sha256 校验、原子改名、进度/取消 |
+| `rpc` | L2 | drive 协议 v1 服务端/客户端（4 方法） |
+| `api` | L3 | 本地 HTTP JSON + SSE 管理面 |
+| `web` | L3 | 零依赖 ESM SDK、单文件 `panel.html`、四屏 `console` |
+| `cmd/p2pdrive` | L3 | 单二进制入口与子命令 flag 解析 |
+
+## 目录
+
+```
+core/ blob/ net/ identity/ library/ transfer/ rpc/ api/
+web/{sdk,panel,console}/  cmd/p2pdrive/
+docs/spec/{architecture,wire,data-model,security,modules}.md
+docs/adr/{001-ci-only-build,002-dependency-strategy}.md
+scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
+约定.md  时间表.md  STATUS.md  CHANGELOG.md
+```
+
+## 文档入口
+
+- `约定.md`：项目宪法（MVP-0 范围、冻结契约、纪律）
+- `docs/spec/architecture.md`：一页架构速览
+- `docs/spec/modules.md`：模块签名与文件清单
+- `docs/spec/wire.md`：线上协议 v1
+- `docs/spec/data-model.md`：数据模型
+- `docs/spec/security.md`：安全模型与硬测试
+- `CHANGELOG.md`：版本与发布说明
+
+## 当前状态（v0.1.0-mvp0）
+
+- 10 个模块的代码与单元测试已合流入 `1214`；`go`（deps / gofmt / build / vet / test / check-deps）、`web`（80 个 node 测试）、`e2e` 三个 CI job 在合流提交上全绿。
+- 尚处于 **MVP-0 合流基线（pre-release）**：`cmd/p2pdrive` 的 `serve / ls / pull / ingest / share / token` 目前是 flag 解析骨架，真实接线与 `e2e.sh` 三条黄金（List / Pull / BrowserSave）断言仍待补齐；`rpc` / `api` 的端口适配器与实网 NAT 联调也未完成。详见 `STATUS.md` 与 `CHANGELOG.md`。
+- 开发期约束：本地不 `go build` / `go test` / `go vet` / `node --test`，全部编译、测试、静态检查走 GitHub Actions（`.github/workflows/ci.yml`）。
+
+## 邀请 URI（冻结）
+
+```
+p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>
+```
+
+`nodeID` 固定 Ed25519 公钥指纹；`s` 为信令地址，`t` 为只读 share token，`d` 为可选直连地址。三档可见性：`public` / `unlisted` / `private`。
