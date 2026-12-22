@@ -130,6 +130,17 @@ func TestDefaultStorage(t *testing.T) {
 	}
 }
 
+func TestDefaultSignal(t *testing.T) {
+	t.Setenv("P2PDRIVE_SIGNAL", "")
+	if got := defaultSignal(); got != defaultSignalURL {
+		t.Fatalf("defaultSignal() = %q, want %q", got, defaultSignalURL)
+	}
+	t.Setenv("P2PDRIVE_SIGNAL", "wss://signal.example/peerjs")
+	if got := defaultSignal(); got != "wss://signal.example/peerjs" {
+		t.Fatalf("defaultSignal() env = %q", got)
+	}
+}
+
 func TestEnvDefault(t *testing.T) {
 	t.Setenv("P2PDRIVE_SIGNAL", "")
 	if got := envDefault("P2PDRIVE_SIGNAL", "fallback"); got != "fallback" {
