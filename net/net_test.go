@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	stdnet "net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -420,6 +422,10 @@ func newTestLink(t *testing.T, cfg Config) *Link {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = "127.0.0.1:0"
 	}
+	if cfg.Logger == nil {
+		// 失败时 go test 会把 stderr 一起打出来，便于在 CI 日志里定位握手卡在哪一步。
+		cfg.Logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
 	l, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -511,49 +517,6 @@ func runLinkContract(t *testing.T, broker *fakeBroker, proto string) {
 		nStreams = 2
 		size     = 1 << 20
 	)
-	dstreams := make([]Stream, nStreams)
-	openCtx, openCancel := context.WithTimeout(ctx, 20*time.Second)
-	defer openCancel()
-	for i := 0; i < nStreams; i++ {
-		st, err := ds.OpenStream(openCtx)
-		if err != nil {
-			t.Fatalf("open stream %d: %v", i, err)
-		}
-		dstreams[i] = st
-		// QUIC/hy2 对端在流上首个字节到达前看不到新流（quic-go: peer can only accept after data sent）：
-		// 先写 1 字节流序号，listener 侧按序号认领流，避免 AcceptStream 死等。
-		if _, err := st.Write([]byte{byte(i)}); err != nil {
-			t.Fatalf("write stream marker %d: %v", i, err)
-		}
-	}
-	lstreams := make([]Stream, nStreams)
-	seen := make([]bool, nStreams)
-	for i := 0; i < nStreams; i++ {
-		st, err := ls.AcceptStream()
-		if err != nil {
-			t.Fatalf("accept stream %d: %v", i, err)
-		}
-		var marker [1]byte
-		_ = st.SetReadDeadline(time.Now().Add(20 * time.Second))
-		if _, err := io.ReadFull(st, marker[:]); err != nil {
-			t.Fatalf("read stream marker %d: %v", i, err)
-		}
-		idx := int(marker[0])
-		if idx >= nStreams || seen[idx] {
-			t.Fatalf("bad stream marker %d", idx)
-		}
-		seen[idx] = true
-		lstreams[idx] = st
-	}
-	for _, st := range dstreams {
-		st := st
-		defer func() { _ = st.Close() }()
-	}
-	for _, st := range lstreams {
-		st := st
-		defer func() { _ = st.Close() }()
-	}
-
 	var wg sync.WaitGroup
 	errc := make(chan error, nStreams*4)
 	readFull := func(st Stream, want []byte, tag string) {
@@ -567,27 +530,85 @@ func runLinkContract(t *testing.T, broker *fakeBroker, proto string) {
 			errc <- fmt.Errorf("%s: data mismatch", tag)
 		}
 	}
+
+	dstreams := make([]Stream, nStreams)
+	openCtx, openCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer openCancel()
+	for i := 0; i < nStreams; i++ {
+		st, err := ds.OpenStream(openCtx)
+		if err != nil {
+			t.Fatalf("open stream %d: %v", i, err)
+		}
+		dstreams[i] = st
+	}
+	// 流的到达顺序不保证与 OpenStream 顺序一致（各流独立交付，流还是懒打开的），
+	// 所以每条流自带 1 字节编号：dialer i 先写 [i] + pattern(i)，listener 读号 → 校验
+	// pattern(i) → 回写 pattern(i+10)，dialer i 再读回 pattern(i+10)。
+	// QUIC 流要等首字节到达对端 AcceptStream 才看得到，所以 dialer 的写必须先起跑。
 	for i := 0; i < nStreams; i++ {
 		i := i
-		wg.Add(4)
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			_ = dstreams[i].SetWriteDeadline(time.Now().Add(45 * time.Second))
-			if _, err := dstreams[i].Write(pattern(i, size)); err != nil {
+			payload := append([]byte{byte(i)}, pattern(i, size)...)
+			if _, err := dstreams[i].Write(payload); err != nil {
 				errc <- fmt.Errorf("d%d write: %w", i, err)
 			}
 		}()
+	}
+
+	lstreams := make([]Stream, nStreams)
+	for i := 0; i < nStreams; i++ {
+		st, err := ls.AcceptStream()
+		if err != nil {
+			t.Fatalf("accept stream %d: %v", i, err)
+		}
+		lstreams[i] = st
+	}
+	for _, st := range dstreams {
+		st := st
+		defer func() { _ = st.Close() }()
+	}
+	for _, st := range lstreams {
+		st := st
+		defer func() { _ = st.Close() }()
+	}
+
+	for _, st := range lstreams {
+		st := st
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			readFull(lstreams[i], pattern(i, size), fmt.Sprintf("l%d read", i))
-		}()
-		go func() {
-			defer wg.Done()
-			_ = lstreams[i].SetWriteDeadline(time.Now().Add(45 * time.Second))
-			if _, err := lstreams[i].Write(pattern(i+10, size)); err != nil {
+			var hdr [1]byte
+			_ = st.SetReadDeadline(time.Now().Add(45 * time.Second))
+			if _, err := io.ReadFull(st, hdr[:]); err != nil {
+				errc <- fmt.Errorf("l read tag: %w", err)
+				return
+			}
+			i := int(hdr[0])
+			if i < 0 || i >= nStreams {
+				errc <- fmt.Errorf("l read tag: bad stream tag %d", i)
+				return
+			}
+			buf := make([]byte, size)
+			if _, err := io.ReadFull(st, buf); err != nil {
+				errc <- fmt.Errorf("l%d read: %w", i, err)
+				return
+			}
+			if !bytes.Equal(buf, pattern(i, size)) {
+				errc <- fmt.Errorf("l%d read: data mismatch", i)
+				return
+			}
+			_ = st.SetWriteDeadline(time.Now().Add(45 * time.Second))
+			if _, err := st.Write(pattern(i+10, size)); err != nil {
 				errc <- fmt.Errorf("l%d write: %w", i, err)
 			}
 		}()
+	}
+	for i := 0; i < nStreams; i++ {
+		i := i
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			readFull(dstreams[i], pattern(i+10, size), fmt.Sprintf("d%d read", i))
