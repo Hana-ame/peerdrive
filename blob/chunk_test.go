@@ -17,6 +17,7 @@ import (
 func TestPutMultiChunkManifestRangeAndSegments(t *testing.T) {
 	s, root := openTestStore(t)
 	data := pattern(2*core.ChunkSize+12345, 21)
+	data[core.ChunkSize+5] ^= 0xff // pattern 周期 256，1 MiB 对齐会撞块；改一字节确保 3 块内容各异
 	sha, n, err := s.PutNamed(bytes.NewReader(data), "big.bin")
 	if err != nil {
 		t.Fatalf("PutNamed: %v", err)

@@ -223,7 +223,7 @@ func TestChunkFetcherRetryClassificationAndOversizeGuard(t *testing.T) {
 	src2, m2 := newFakeChunkSource(data, parts)
 	src2.failTimes[0] = 100
 	src2.failErr[0] = core.E(core.ErrNotFound, "nope")
-	err := fetcher.Fetch(context.Background(), transfer.ChunkTask{
+	err := (&transfer.ChunkFetcher{Source: src2}).Fetch(context.Background(), transfer.ChunkTask{
 		Dst: filepath.Join(t.TempDir(), "nf.bin"), Manifest: m2, Concurrency: 1, MaxAttempts: 5, RetryDelay: time.Millisecond,
 	})
 	if core.CodeOf(err) != core.ErrNotFound {
@@ -236,7 +236,7 @@ func TestChunkFetcherRetryClassificationAndOversizeGuard(t *testing.T) {
 	// 哈希不匹配：重试到上限后失败，不可无限循环。
 	src3, m3 := newFakeChunkSource(data, parts)
 	src3.badHash[0] = true
-	err = fetcher.Fetch(context.Background(), transfer.ChunkTask{
+	err = (&transfer.ChunkFetcher{Source: src3}).Fetch(context.Background(), transfer.ChunkTask{
 		Dst: filepath.Join(t.TempDir(), "hash.bin"), Manifest: m3, Concurrency: 1, MaxAttempts: 2, RetryDelay: time.Millisecond,
 	})
 	if err == nil || core.CodeOf(err) != core.ErrInternal {
@@ -249,7 +249,7 @@ func TestChunkFetcherRetryClassificationAndOversizeGuard(t *testing.T) {
 	// 超长流：LimitReader 卡在 N+1，不会无限读；长度不符判错。
 	src4, m4 := newFakeChunkSource(data, parts)
 	src4.infinite[0] = true
-	err = fetcher.Fetch(context.Background(), transfer.ChunkTask{
+	err = (&transfer.ChunkFetcher{Source: src4}).Fetch(context.Background(), transfer.ChunkTask{
 		Dst: filepath.Join(t.TempDir(), "inf.bin"), Manifest: m4, Concurrency: 1, MaxAttempts: 1, RetryDelay: time.Millisecond,
 	})
 	if err == nil {
