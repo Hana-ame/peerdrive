@@ -3,6 +3,7 @@
 // 1214 只保留「网络指纹变化 → 触发信令重连」这一件事：
 //   - localNetworkFingerprint：本机非回环网卡 IP 指纹（Wi-Fi ↔ 4G/5G 切换、VPN 开关时变化）；
 //   - watchNetworkChanges：定期比对指纹，变了就回调 onChange。
+//
 // p2ptun 的 DNS 探测 / 代理回退 / CA 路径（Termux 专属）按需删减，不在这里。
 package net
 

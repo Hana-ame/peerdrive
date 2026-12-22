@@ -3,8 +3,8 @@
 // 改造要点：
 //   - p2ptun 把 TCP 连接接到帧流上；这里反过来——帧流直接变成 net.Stream（classic 承载），
 //     不再碰 TCP；
-//   - 9 字节帧头不变：[type:1][streamID:4][len:4]，类型沿用 p2ptun（OPEN/DATA/CLOSE/KEEPALIVE
-//     + KEEPALIVE_ACK/RESET）；web/sdk 的 mux.js 按同一格式组帧/拆帧；
+//   - 9 字节帧头不变：[type:1][streamID:4][len:4]，类型沿用 p2ptun
+//     （OPEN/DATA/CLOSE/KEEPALIVE/KEEPALIVE_ACK/RESET）；web/sdk 的 mux.js 按同一格式组帧/拆帧；
 //   - streamID 分配：发起方（dialer / 浏览器）用奇数 1,3,5…；接收方（listener / 节点）用偶数 2,4,6…
 //     两边各自递增，永不撞号；
 //   - 流 Close 是半关（只发 CLOSE，读方向继续到对端 CLOSE）；RESET 才是异常终止。
