@@ -61,7 +61,7 @@ func (o *hy2Outbound) UDP(string) (hyServer.UDPConn, error) {
 	return nil, errors.New("net: hy2 udp unsupported")
 }
 
-func (o *hy2Outbound) CheckUDP(string) error {
+func (o *hy2Outbound) CheckUDP(*hyServer.RequestInfo, string) error {
 	return errors.New("net: hy2 udp unsupported")
 }
 

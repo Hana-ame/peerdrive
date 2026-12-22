@@ -423,7 +423,7 @@ func (l *Link) signalingFor(ctx context.Context, brokers []string) (*signalingCl
 	var lastErr error
 	for _, broker := range brokers {
 		dctx, cancel := context.WithTimeout(ctx, dialSignalTimeout)
-		sc, err := dialSignaling(dctx, broker, randHex(12), l.handleSignal, l.log)
+		sc, err := dialSignaling(dctx, broker, randHex(12), randHex(8), l.handleSignal, l.log)
 		cancel()
 		if err != nil {
 			lastErr = err

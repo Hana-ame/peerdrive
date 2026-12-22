@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/pion/ice/v4"
-	"github.com/pion/stun/v3"
+	"github.com/pion/stun/v4"
 )
 
 // defaultSTUNList 是 Config.STUN 为 nil 时用的公共 STUN 列表（逗号分隔）。
