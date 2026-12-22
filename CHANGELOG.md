@@ -13,6 +13,7 @@
 ### Verification
 
 - GitHub Actions `ci` run `51123233065`（commit `8efbdaf`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿（`go` 含新增 CLI 接线及 `cli_test.go` 用例）。
+- GitHub Actions `ci` run `51126962042`（commit `01a9d9e`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿（含外部引用 `blob`/CLI 测试）。
 
 ## v0.1.0-mvp0 — 2026-12-23
 
