@@ -1,28 +1,22 @@
 # TODO：GH Pages 断点续传（P1）
 
-状态：待办，未实现。P0 已实现的是 **单块缓冲 + 当前块自动重试**（`ChunkBodyReader`），不是真正的断点续传。
+状态：**P1a（同页面内整条连接断线续传）已实现**；P1b（刷新/重开浏览器续传）仍待办。
 
 ## P0 已覆盖的边界
 
 - 同一条 RPC 连接内，单个 1 MiB 块读取超时、截断、流重置或块 sha256 不符时，自动重试当前 `idx`（默认最多 3 次尝试，退避 300ms / 600ms，块空闲超时 30s）。
 - 整块校验通过后才交给 `saveStream` 写入，坏字节不会写进可提交文件。
-- 整条 WebRTC DataChannel 断开（`rpc.closed === true`）或刷新/重开页面时仍会失败；点“重试”从 0 开始。
 - 相关实现：`web/sdk/index.js`（`ChunkBodyReader`）、`web/console-pages/index.html`（由 `node web/console-pages/build.mjs` 内联）。
 
-## P1a：同页面内整条连接断线续传
+## P1a：同页面内整条连接断线续传（已实现）
 
-目标：下载中途 WebRTC / 信令断掉后，页面不刷新、用户不重新选文件，自动重连并接着写当前文件。
+实现方式（2026-12-23）：
 
-需要改动的点：
-
-1. **重连能力**：`Client`（`web/sdk/index.js`）增加可重连流程：用原邀请重新 `connect()` → `hello` → `share()`；确认目标 entry 的 `sha`/`size` 未变（变了就放弃旧进度）。
-2. **续传读取**：`ChunkBodyReader` 支持从「已完成的块索引 / 字节偏移」继续；重连后换用新 `rpc`，跳过已通过校验的块，继续读下一块（不能回退到 `blob.open(off)` 而丢掉块级校验，或明确接受降级）。
-3. **保存器支持**：当前 `saveStream`（`web/sdk/save.js`）在 `body.read()` 抛错时会 `writable.abort()` 并丢弃 FSA 临时文件。需要改成：
-   - 可中断但不 abort 的 `writable` 生命周期，或由 `saveStream` 接受 `resume` 回调在重连成功后继续写；
-   - 整文件 `Sha256` 状态横跨重连保持（只累计已确认写入的字节）；
-   - Blob 回退路径仍全量在内存，需要单独定义“保留已收 chunks + 重连续写”。
-4. **UI 状态**（`web/console-pages/index.html`）：显示“连接中断，正在重连（第 N 次）/ 已续传 X%”；提供取消按钮；用户主动切节点/关闭页面时停止重连。
-5. **测试**：伪造 DataChannel 断开 → 重连 → 验证只重拉未完成块、最终文件 sha 一致；验证 entry 变化/重连超时/用户取消的失败路径。
+- `Client.reconnect()`：用原 invite 重新 `connect()` → `hello` → `share.get()`，成功后把新传输层换到当前 `Client`；默认最多 3 次、退避基数 500ms（`reconnectAttempts` / `reconnectBaseMs` 可调，0 为禁用）。
+- `Client._resumableBody()`：给 `saveStream` 套一层可续传 body。块模式记录下一个未确认块索引并在重连后以 `ChunkBodyReader(..., {startIndex})` 续读；blob 模式记录已交付字节偏移，重连后用 `blob.open(off)` 续读。重连后核对 entry 的 `sha`/`size`，变了抛 `ERR_ENTRY_CHANGED`。
+- 因为断线在 body 层内部消化，`saveStream` 看不到异常：FSA 的 `writable` 不会被 `abort()`，增量 `Sha256` 与已写字节跨重连保持；Blob 回退的已收 chunks 也保留在内存中。
+- 进度事件：`phase:'reconnect'`（含 `attempt` / `maxAttempts` / `done` / `total`）；控制台显示“重连中”状态与“已续传 X / Y · 正在重连（第 N/M 次）…”，断开/切换节点会关闭 Client 并停止重连。
+- 测试：`web/sdk/client.test.mjs` 增加断线重连续传（第 0 块只拉 1 次）与 entry 变化失败路径；单块缓冲/重试测试保持通过。
 
 ## P1b：刷新页面 / 重开浏览器后续传（可选，复杂度更高）
 

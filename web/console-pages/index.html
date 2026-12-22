@@ -198,6 +198,7 @@
   .progress-track { height: 5px; border-radius: 999px; background: var(--line); overflow: hidden; }
   .progress-bar { width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width .18s linear; }
   .progress-bar[data-state="done"] { background: var(--ok); }
+  .progress-bar[data-state="reconnecting"] { background: var(--warn); }
   .progress-bar[data-state="error"] { background: var(--danger); }
   .progress-bar[data-state="cancelled"] { background: var(--muted); }
   .progress-meta { margin-top: 5px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -377,7 +378,7 @@
       <div class="section-head">
         <div>
           <h3>传输记录</h3>
-          <p>下载完成后整文件 sha256 校验通过才落盘；单块超时或校验失败会自动重试当前块，整次失败后可点重试从头开始。</p>
+          <p>下载完成后整文件 sha256 校验通过才落盘；单块超时或校验失败会自动重试当前块；整条连接断开会自动重连并从已完成块继续写盘，整次失败后可点重试从头开始。</p>
         </div>
         <button id="clearDoneBtn" class="btn subtle" type="button">清理已完成</button>
       </div>
@@ -463,6 +464,7 @@ const ERR = Object.freeze({
   PROTOCOL: 'ERR_PROTOCOL',
   TRUNCATED: 'ERR_TRUNCATED',
   SHA_MISMATCH: 'ERR_SHA_MISMATCH',
+  ENTRY_CHANGED: 'ERR_ENTRY_CHANGED',
   UNSUPPORTED_SAVE: 'ERR_UNSUPPORTED_SAVE',
   SIGNAL: 'ERR_SIGNAL',
   NO_WS: 'ERR_NO_WS',
@@ -1856,6 +1858,8 @@ function findEntry(snapshot, path) {
  *   signalTimeoutMs?, connectTimeoutMs?, heartbeatMs?, peerId?, signalToken?, connectionId?, metadata?
  *   chunkMaxAttempts?, chunkRetryBaseMs?, chunkIdleTimeoutMs?
  *                           // chunk.v1 单块重试/超时（默认 3 次尝试、300ms 退避基数、30s 空闲超时）
+ *   reconnectAttempts?, reconnectBaseMs?
+ *                           // 下载中断线自动重连次数/退避（默认 3 次、500ms 基数；0 次禁用）
  * }
  */
 async function connect(uri, opts = {}) {
@@ -2007,9 +2011,11 @@ class ChunkBodyReader {
   constructor(rpc, manifest, opts = {}) {
     this.rpc = rpc
     this.manifest = manifest
-    this.idx = 0
+    const total = manifest && Array.isArray(manifest.chunks) ? manifest.chunks.length : 0
+    const start = Number(opts.startIndex)
+    this.idx = Number.isSafeInteger(start) && start >= 0 ? Math.min(start, total) : 0
     this.closed = false
-    this.done = false
+    this.done = this.idx >= total
     const attempts = Number(opts.maxAttempts)
     this.maxAttempts = Number.isFinite(attempts) && attempts >= 1 ? Math.floor(attempts) : CHUNK_MAX_ATTEMPTS
     const baseMs = Number(opts.retryBaseMs)
@@ -2222,6 +2228,7 @@ class Client {
     this._snapshot = null
     this._closed = false
     this._abortErr = null
+    this._abortHook = null
   }
 
   get node() {
@@ -2250,7 +2257,7 @@ class Client {
   }
 
   _abort(err) {
-    if (this._closed) return
+    if (this._closed || this._abortErr) return
     this._abortErr =
       err instanceof SdkError ? err : new SdkError(ERR.CLOSED, String((err && err.message) || err || 'connection closed'))
     try {
@@ -2259,6 +2266,74 @@ class Client {
     try {
       this.mux.close(this._abortErr)
     } catch {}
+    try {
+      if (this.conn) this.conn.close()
+    } catch {}
+    try {
+      if (this.signaling) this.signaling.close()
+    } catch {}
+    if (this._abortHook) {
+      try {
+        this._abortHook(this._abortErr)
+      } catch {}
+    }
+  }
+
+  _replaceTransport(next, snapshot) {
+    this.rpc = next.rpc
+    this.mux = next.mux
+    this.conn = next.conn
+    this.signaling = next.signaling
+    this.peerId = next.peerId
+    this._snapshot = snapshot
+    this._abortErr = null
+    next._abortHook = (e) => this._abort(e)
+  }
+
+  /**
+   * 用原邀请重新 connect → hello → share.get()。成功后把新传输层换到当前 Client 上，
+   * 旧 rpc 的调用方（如 ChunkBodyReader）由调用方用 nextIndex/offset 重建。
+   * 进度事件：{phase:'reconnect', attempt, maxAttempts, done?}，并转发 connect/hello/share。
+   */
+  async reconnect() {
+    if (this._closed) throw new SdkError(ERR.CLOSED, 'client is closed')
+    const o = this._opts || {}
+    const rawAttempts = Number(o.reconnectAttempts)
+    const maxAttempts = Number.isFinite(rawAttempts) && rawAttempts >= 0 ? Math.floor(rawAttempts) : 3
+    const rawBase = Number(o.reconnectBaseMs)
+    const baseMs = Number.isFinite(rawBase) && rawBase >= 0 ? rawBase : 500
+    let lastErr = null
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (this._closed) throw new SdkError(ERR.CLOSED, 'client is closed')
+      this._emit({ phase: 'reconnect', nodeId: this.invite.nodeId, attempt, maxAttempts })
+      let next = null
+      try {
+        next = await connect(this.invite, {
+          ...o,
+          onProgress: (p) => this._emit({ ...p, reconnectAttempt: attempt }),
+        })
+        if (this._closed) throw new SdkError(ERR.CLOSED, 'client is closed')
+        const snap = await next.share()
+        if (this._closed) throw new SdkError(ERR.CLOSED, 'client is closed')
+        this._replaceTransport(next, snap)
+        this._emit({ phase: 'reconnect', nodeId: this.invite.nodeId, attempt, maxAttempts, done: true })
+        return this
+      } catch (err) {
+        lastErr = err
+        if (next) {
+          try {
+            next.close()
+          } catch {}
+        }
+        if (this._closed) throw new SdkError(ERR.CLOSED, 'client is closed')
+        if (err && (err.code === ERR.UNAUTHORIZED || err.code === ERR.INVITE || err.code === ERR.NO_SIGNAL)) throw err
+        if (attempt < maxAttempts) {
+          const waitMs = Math.min(baseMs * 2 ** (attempt - 1), 10000)
+          if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs))
+        }
+      }
+    }
+    throw lastErr || new SdkError(ERR.CONNECT, 'reconnect failed')
   }
 
   /** share() -> Promise<ShareSnapshot>{ version, collections:[{name, entries:[{path,sha,size}]}] } */
@@ -2345,6 +2420,126 @@ class Client {
     })
   }
 
+  _chunkOpts(extra = {}) {
+    return {
+      maxAttempts: this._opts.chunkMaxAttempts,
+      retryBaseMs: this._opts.chunkRetryBaseMs,
+      idleTimeoutMs: this._opts.chunkIdleTimeoutMs,
+      ...extra,
+    }
+  }
+
+  /**
+   * 给 saveStream 的只读流套一层断线续传：块模式记住下一个未确认块索引，
+   * blob 模式记住已交给 saveStream 的字节偏移；连接断开后 reconnect() 并核对
+   * entry.sha/size 未变，再构造新 reader 从断点继续。saveStream 本身看不到断线，
+   * 因此 FSA 的 writable 不会被 abort，增量 Sha256 也自然保持。
+   */
+  _resumableBody(e, mode, initialBody, manifest, saveOpts, meta, via, onP) {
+    const chunkOpts = this._chunkOpts()
+    const reconnectEnabled = saveOpts.reconnect !== false && this._opts.reconnect !== false
+    const rawMax = Number(saveOpts.reconnectAttempts ?? this._opts.reconnectAttempts)
+    const maxReconnects = Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 3
+    let chunkReader = mode === 'chunk' ? initialBody : null
+    let blobBody = mode === 'blob' ? initialBody : null
+    let nextIdx = 0
+    let bytesRead = 0
+    let reconnectsUsed = 0
+    let closed = false
+    const resumeOffset = () => {
+      if (mode !== 'chunk') return bytesRead
+      if (!manifest || !Array.isArray(manifest.chunks)) return 0
+      if (nextIdx >= manifest.chunks.length) return e.size
+      return Number(manifest.chunks[nextIdx] && manifest.chunks[nextIdx].off) || 0
+    }
+    const closeCurrent = () => {
+      const a = chunkReader
+      const b = blobBody
+      chunkReader = null
+      blobBody = null
+      if (a) {
+        try {
+          a.close()
+        } catch {}
+      }
+      if (b) {
+        try {
+          b.close()
+        } catch {}
+      }
+    }
+    const shouldReconnect = (err) => {
+      if (!reconnectEnabled || closed || this._closed) return false
+      if (reconnectsUsed >= maxReconnects) return false
+      if (this.rpc && this.rpc.closed) return true
+      if (!err) return false
+      return err.code === ERR.CLOSED || err.code === ERR.TIMEOUT || err.code === ERR.TRUNCATED || err.code === ERR.RESET
+    }
+    const reader = {
+      read: async () => {
+        for (;;) {
+          if (closed || this._closed) throw new SdkError(ERR.CLOSED, 'client is closed')
+          let piece
+          try {
+            piece = mode === 'chunk' ? await chunkReader.read() : await blobBody.read()
+          } catch (err) {
+            if (!shouldReconnect(err)) {
+              reader.close()
+              throw err
+            }
+            reconnectsUsed += 1
+            const doneNow = resumeOffset()
+            onP({
+              phase: 'reconnect',
+              ...meta,
+              ...via,
+              attempt: reconnectsUsed,
+              maxAttempts: maxReconnects,
+              done: doneNow,
+              total: e.size,
+            })
+            closeCurrent()
+            try {
+              await this.reconnect()
+              if (closed || this._closed) throw new SdkError(ERR.CLOSED, 'client is closed')
+              const cur = await this._resolve(meta.path)
+              if (cur.sha !== e.sha || cur.size !== e.size) {
+                throw new SdkError(ERR.ENTRY_CHANGED, 'entry changed while reconnecting; download aborted')
+              }
+              if (mode === 'chunk') {
+                chunkReader = new ChunkBodyReader(this.rpc, manifest, { ...chunkOpts, startIndex: nextIdx })
+              } else {
+                const { header, body } = await this.rpc.blobOpen(e.sha, { off: bytesRead, n: 0 })
+                if (header.sha !== e.sha || header.size !== e.size || header.off !== bytesRead) {
+                  try {
+                    body.close()
+                  } catch {}
+                  throw new SdkError(ERR.PROTOCOL, 'blob.open resume header mismatch')
+                }
+                blobBody = body
+              }
+            } catch (reErr) {
+              reader.close()
+              throw reErr
+            }
+            continue
+          }
+          if (piece === null || piece === undefined) return null
+          if (piece.length) {
+            if (mode === 'chunk') nextIdx = chunkReader.idx
+            else bytesRead += piece.length
+          }
+          return piece
+        }
+      },
+      close: () => {
+        closed = true
+        closeCurrent()
+      },
+    }
+    return reader
+  }
+
   /** save(path, {name?, onProgress?}) -> Promise<{bytes, shaOk:true}>；sha/size 不符 reject ERR_SHA_MISMATCH。 */
   async save(path, opts = {}) {
     const e = await this._resolve(path)
@@ -2363,9 +2558,10 @@ class Client {
       ? { mode, chunkCount: manifest.chunkCount, chunkSize: manifest.chunkSize }
       : { mode }
     onP({ phase: 'download', ...meta, ...via, done: 0, total: e.size })
+    const resumable = this._resumableBody(e, mode, body, manifest, opts, meta, via, onP)
     try {
       const res = await saveStream({
-        body,
+        body: resumable,
         sha: e.sha,
         size: e.size,
         name: fileName,
@@ -2376,7 +2572,7 @@ class Client {
       return { bytes: res.bytes, shaOk: true }
     } finally {
       try {
-        body.close()
+        resumable.close()
       } catch {}
     }
   }
@@ -2807,6 +3003,7 @@ class Client {
   function transferStateLabel(s) {
     if (s === 'saving') return '准备中'
     if (s === 'downloading') return '下载中'
+    if (s === 'reconnecting') return '重连中'
     if (s === 'done') return '已完成'
     if (s === 'error') return '失败'
     if (s === 'cancelled') return '已取消'
@@ -2819,6 +3016,11 @@ class Client {
     if (t.state === 'downloading') {
       const speed = t.speed > 0 ? ` · ${fmtSpeed(t.speed)}` : ''
       return `${chunkTag}${fmtSize(t.done)} / ${fmtSize(t.total)} (${progressPct(t)}%)${speed}`
+    }
+    if (t.state === 'reconnecting') {
+      const attempt = t.reconnectAttempt || 1
+      const max = t.reconnectMax || 3
+      return `${chunkTag}已续传 ${fmtSize(t.done)} / ${fmtSize(t.total)} · 连接中断，正在重连（第 ${attempt}/${max} 次）…`
     }
     if (t.state === 'done') return `${chunkTag}${fmtSize(t.total)} · sha256 校验通过`
     if (t.state === 'cancelled') return '已取消保存位置选择'
@@ -2843,8 +3045,8 @@ class Client {
     row.bar.dataset.state = t.state
     row.meta.textContent = transferMeta(t)
     row.meta.dataset.state = t.state
-    row.btn.disabled = t.state === 'saving' || t.state === 'downloading'
-    row.btn.textContent = t.state === 'saving' ? '准备中…' : t.state === 'downloading' ? '下载中…' : t.state === 'done' ? '再次下载' : '重试'
+    row.btn.disabled = t.state === 'saving' || t.state === 'downloading' || t.state === 'reconnecting'
+    row.btn.textContent = t.state === 'saving' ? '准备中…' : t.state === 'reconnecting' ? '重连中…' : t.state === 'downloading' ? '下载中…' : t.state === 'done' ? '再次下载' : '重试'
     row.btn.className = 'btn small ' + (t.state === 'done' ? 'subtle' : 'primary')
   }
 
@@ -2885,6 +3087,8 @@ class Client {
     if (!t) return
     if (q.phase === 'download') {
       t.state = 'downloading'
+      t.reconnectAttempt = 0
+      t.reconnectMax = 0
       t.done = Number(q.done) || 0
       t.total = Number(q.total) || t.total || t.size
       if (q.mode === 'chunk' || q.mode === 'blob') t.mode = q.mode
@@ -2902,8 +3106,19 @@ class Client {
         t.lastAt = now
         t.lastDone = t.done
       }
+    } else if (q.phase === 'reconnect') {
+      t.state = 'reconnecting'
+      t.reconnectAttempt = Number(q.attempt) || 1
+      t.reconnectMax = Number(q.maxAttempts) || 3
+      t.done = Number(q.done) || t.done
+      t.total = Number(q.total) || t.total || t.size
+      if (q.mode === 'chunk' || q.mode === 'blob') t.mode = q.mode
+      if (Number(q.chunkCount) > 0) t.chunks = Number(q.chunkCount)
+      t.speed = 0
     } else if (q.phase === 'done') {
       t.state = 'done'
+      t.reconnectAttempt = 0
+      t.reconnectMax = 0
       t.done = Number(q.done) || t.done || t.total
       t.total = Number(q.total) || t.total
       if (q.mode === 'chunk' || q.mode === 'blob') t.mode = q.mode
@@ -2936,6 +3151,7 @@ class Client {
       case 'NOT_FOUND': return '条目不存在，或外部引用文件已变更（404）'
       case 'RANGE': return '范围请求无效'
       case 'ERR_CLOSED': return '连接已关闭'
+      case 'ERR_ENTRY_CHANGED': return '断线重连后文件已变化，已取消下载'
       case 'UNSUPPORTED_SAVE': return '当前浏览器不支持保存文件'
       default: return (err.message || String(err)) + (err.code ? `（${err.code}）` : '')
     }
@@ -2943,6 +3159,11 @@ class Client {
 
   function handleConnectProgress(seq, p) {
     if (seq !== state.connectSeq) return
+    if (p.phase === 'reconnect') {
+      if (p.done) setStatus(`连接已恢复（第 ${p.attempt}/${p.maxAttempts} 次重连）`, 'ok')
+      else setStatus(`连接中断，正在重连（第 ${p.attempt}/${p.maxAttempts} 次）…`, 'busy')
+      return
+    }
     if (p.phase === 'connect') {
       if (p.step === 'signal') setStatus('正在连接信令服务器…', 'busy')
       else if (p.step === 'rtc') setStatus('信令已就绪，正在建立 WebRTC 连接…', 'busy')
@@ -2967,7 +3188,7 @@ class Client {
       try { c.close() } catch {}
     }
     for (const t of state.transfers.values()) {
-      if (t.state === 'saving' || t.state === 'downloading') {
+      if (t.state === 'saving' || t.state === 'downloading' || t.state === 'reconnecting') {
         t.state = 'error'
         t.error = reason || '连接已关闭'
         t.speed = 0
