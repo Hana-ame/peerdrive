@@ -62,6 +62,11 @@ type Options struct {
 	MaxJobs int         // 同时 running 的任务上限；默认 2
 	OnEvent func(Event) // 可选；可能被多个任务 goroutine 并发调用
 	Buffer  int         // 拷贝缓冲字节数；默认 256 KiB
+	// ChunkProviders 可选：对端支持 chunk.v1 时优先走 ChunkFetcher（分块并发 +
+	// 逐块重试 + .part.state 位图续传）；取不到 manifest 时回退 Sources。
+	ChunkProviders   []ChunkProvider
+	ChunkConcurrency int // 默认 4
+	ChunkMaxAttempts int // 默认 3
 }
 
 // Manager 管理保存任务：map[jobID]*job + 每任务 1 goroutine + 并发信号量。
@@ -228,6 +233,10 @@ func (m *Manager) run(ctx context.Context, j *job, entry core.Entry) {
 
 	m.emit(EventStart, j.markRunning())
 
+	if state, done, errMsg, handled := m.tryChunkSave(ctx, j, entry); handled {
+		m.finish(j, state, errMsg, done)
+		return
+	}
 	state, done, errMsg := m.saveOne(ctx, j, entry)
 	m.finish(j, state, errMsg, done)
 }

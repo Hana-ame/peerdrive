@@ -127,18 +127,39 @@ func (r *peerRegistry) remove(sha core.Hash, cl *rpc.Client) {
 
 func (r *peerRegistry) Name() string { return "peer" }
 
-func (r *peerRegistry) Open(ctx context.Context, sha core.Hash, off int64) (io.ReadCloser, error) {
+func (r *peerRegistry) clientFor(sha core.Hash) *rpc.Client {
 	r.mu.Lock()
-	var cl *rpc.Client
-	for c := range r.clients[sha] {
-		cl = c
-		break
+	defer r.mu.Unlock()
+	for cl := range r.clients[sha] {
+		return cl
 	}
-	r.mu.Unlock()
+	return nil
+}
+
+func (r *peerRegistry) Open(ctx context.Context, sha core.Hash, off int64) (io.ReadCloser, error) {
+	cl := r.clientFor(sha)
 	if cl == nil {
 		return nil, core.E(core.ErrNotFound, "no active peer client for blob %s", sha)
 	}
 	return cl.BlobOpen(ctx, sha, off, 0)
+}
+
+// FetchManifest / OpenChunk 让 peerRegistry 满足 transfer.ChunkProvider：
+// chunk.v1 的下载任务按 file sha 找到当前在途的 rpc.Client，优先走分块路径。
+func (r *peerRegistry) FetchManifest(ctx context.Context, sha core.Hash) (core.FileManifest, error) {
+	cl := r.clientFor(sha)
+	if cl == nil {
+		return core.FileManifest{}, core.E(core.ErrNotFound, "no active peer client for blob %s", sha)
+	}
+	return cl.FetchManifest(ctx, sha)
+}
+
+func (r *peerRegistry) OpenChunk(ctx context.Context, sha core.Hash, idx int) (io.ReadCloser, error) {
+	cl := r.clientFor(sha)
+	if cl == nil {
+		return nil, core.E(core.ErrNotFound, "no active peer client for blob %s", sha)
+	}
+	return cl.OpenChunk(ctx, sha, idx)
 }
 
 // apiPeerResolver 实现 api.PeerResolver：ParseInvite → net.Dial → rpc hello → share.get → FindEntry。
