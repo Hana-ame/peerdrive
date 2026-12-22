@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>p2pdrive console</title>
+  <link rel="stylesheet" href="./console.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>p2pdrive console</h1>
+    <nav id="tabs">
+      <button type="button" data-tab="collections" class="active">合集</button>
+      <button type="button" data-tab="share">共享</button>
+      <button type="button" data-tab="transfers">传输</button>
+      <button type="button" data-tab="node">节点</button>
+    </nav>
+    <span id="toast" role="status" aria-live="polite"></span>
+  </header>
+
+  <main>
+    <!-- 1. 合集：列表 / 上传 / 删除 -->
+    <section id="screen-collections" class="screen active">
+      <div class="card">
+        <h2>上传到合集</h2>
+        <form id="upload-form" class="row">
+          <label>合集 <input id="upload-collection" placeholder="colA" autocomplete="off" required></label>
+          <label>合集内路径 <input id="upload-path" placeholder="dir/file.bin（留空用文件名）" autocomplete="off"></label>
+          <label>文件 <input id="upload-file" type="file" required></label>
+          <button type="submit" class="primary">上传</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>合集列表</h2>
+          <button type="button" data-refresh="collections">刷新</button>
+        </div>
+        <div id="collections-list"><p class="muted">加载中…</p></div>
+      </div>
+    </section>
+
+    <!-- 2. 共享：roots + 发 token + 复制 invite -->
+    <section id="screen-share" class="screen">
+      <div class="card">
+        <div class="card-head">
+          <h2>共享范围（roots）</h2>
+          <button type="button" data-refresh="share">刷新</button>
+        </div>
+        <p class="muted">每行一个 root，如 <code>colA</code> 或 <code>colA/dir/sub</code>。</p>
+        <textarea id="share-roots" rows="4" placeholder="colA"></textarea>
+        <div class="row">
+          <button type="button" id="share-save" class="primary">保存共享范围</button>
+          <span id="share-snapshot" class="muted"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>签发 share token</h2>
+        <form id="token-form" class="row">
+          <label>scope <input id="token-scope" placeholder="colA 或 colA/dir（留空 = all）" autocomplete="off"></label>
+          <label>有效期（秒，0 = 永不过期） <input id="token-ttl" type="number" min="0" value="3600"></label>
+          <button type="submit" class="primary">签发</button>
+        </form>
+        <label>token <span class="row"><input id="token-out" class="grow mono" readonly><button type="button" data-copy="token-out">复制</button></span></label>
+        <label>invite URI <span class="row"><input id="token-uri" class="grow mono" readonly><button type="button" data-copy="token-uri">复制</button></span></label>
+      </div>
+    </section>
+
+    <!-- 3. 传输：jobs + SSE 进度 -->
+    <section id="screen-transfers" class="screen">
+      <div class="card">
+        <h2>从 invite 拉取</h2>
+        <form id="transfer-form" class="row">
+          <label>invite URI <input id="transfer-uri" class="grow mono" placeholder="p2pdrive://<nodeID>?s=…&t=…&d=…" autocomplete="off" required></label>
+          <label>远端路径 <input id="transfer-path" placeholder="colA/dir/file.bin" autocomplete="off" required></label>
+          <label>保存目录 <input id="transfer-out" placeholder="/path/to/out" autocomplete="off" required></label>
+          <button type="submit" class="primary">开始传输</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>传输任务</h2>
+          <button type="button" data-refresh="transfers">刷新</button>
+        </div>
+        <table>
+          <thead>
+            <tr><th>ID</th><th>路径</th><th>状态</th><th>进度</th><th>目标</th><th></th></tr>
+          </thead>
+          <tbody id="jobs-body">
+            <tr><td colspan="6" class="muted">加载中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 4. 节点：nodeId / proto / invite -->
+    <section id="screen-node" class="screen">
+      <div class="card">
+        <div class="card-head">
+          <h2>节点信息</h2>
+          <button type="button" data-refresh="node">刷新</button>
+        </div>
+        <dl class="kv">
+          <dt>nodeId</dt><dd id="node-id" class="mono">-</dd>
+          <dt>proto</dt><dd id="node-proto">-</dd>
+          <dt>caps</dt><dd id="node-caps">-</dd>
+          <dt>signal</dt><dd id="node-signal">-</dd>
+          <dt>directAddr</dt><dd id="node-direct">-</dd>
+          <dt>secret</dt><dd id="node-secret">-</dd>
+          <dt>shared roots</dt><dd id="node-roots">-</dd>
+        </dl>
+        <label>本节点 invite <span class="row"><input id="node-invite" class="grow mono" readonly><button type="button" data-copy="node-invite">复制</button></span></label>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./console.js"></script>
+</body>
+</html>
