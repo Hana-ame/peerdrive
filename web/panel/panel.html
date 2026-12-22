@@ -1432,6 +1432,489 @@ async function saveStream(opts = {}) {
   report('done')
   return { bytes: done, shaOk: true, name: fileName, via: 'blob', downloaded: true }
 }
+// ---- web/sdk/resume.js ----
+// resume.js — P1b 刷新后续传：OPFS `.part`（Worker sync access handle）+ IndexedDB 元数据。
+// 浏览器支持时，Client.save({resume:true}) 先把字节写入 OPFS 临时区并在每个块/片段 checkpoint；
+// 完成后整文件 sha256 校验，再由 exportStaged() 通过 showSaveFilePicker 或 Blob 回退导出到用户文件。
+
+const DB_NAME = 'p2pdrive-resume'
+const STORE_NAME = 'tasks'
+const DIR_NAME = 'p2pdrive-resume'
+const COPY_CHUNK = 1 << 20
+
+// Worker 内不能 import，所以把 OPFS 同步句柄逻辑作为字符串传进去。
+const OPFS_WORKER_SRC = `
+const DIR = 'p2pdrive-resume'
+const handles = new Map()
+async function fileHandle(name, create) {
+  const root = await navigator.storage.getDirectory()
+  const dir = await root.getDirectoryHandle(DIR, { create: true })
+  return dir.getFileHandle(name, { create })
+}
+async function openHandle(name, done, reset) {
+  let h = handles.get(name)
+  if (!h) {
+    const fh = await fileHandle(name, true)
+    if (typeof fh.createSyncAccessHandle !== 'function') throw new Error('createSyncAccessHandle unavailable')
+    h = await fh.createSyncAccessHandle()
+    handles.set(name, h)
+  }
+  let size = h.getSize()
+  if (reset) {
+    h.truncate(0)
+    h.flush()
+    size = 0
+  } else if (size < done) {
+    throw new Error('part missing (' + size + ' < ' + done + ')')
+  } else if (size > done) {
+    h.truncate(done)
+    h.flush()
+  }
+  return h
+}
+async function sizeOf(name) {
+  const h = handles.get(name)
+  if (h) return h.getSize()
+  try {
+    const fh = await fileHandle(name, false)
+    const file = await fh.getFile()
+    return file.size
+  } catch (e) {
+    return -1
+  }
+}
+self.onmessage = async (ev) => {
+  const msg = ev.data || {}
+  const id = msg.id
+  try {
+    let value
+    if (msg.op === 'ping') {
+      value = true
+    } else if (msg.op === 'open') {
+      const h = await openHandle(msg.name, Number(msg.done) || 0, Boolean(msg.reset))
+      value = h.getSize()
+    } else if (msg.op === 'write') {
+      const h = handles.get(msg.name)
+      if (!h) throw new Error('part is not open')
+      const buf = new Uint8Array(msg.data)
+      const n = h.write(buf, { at: Number(msg.at) || 0 })
+      if (n !== buf.byteLength) throw new Error('short write ' + n + '/' + buf.byteLength)
+      h.flush()
+      value = n
+    } else if (msg.op === 'size') {
+      value = await sizeOf(msg.name)
+    } else if (msg.op === 'close') {
+      const h = handles.get(msg.name)
+      if (h) {
+        handles.delete(msg.name)
+        try { h.close() } catch {}
+      }
+      value = true
+    } else if (msg.op === 'remove') {
+      const h = handles.get(msg.name)
+      if (h) {
+        handles.delete(msg.name)
+        try { h.close() } catch {}
+      }
+      const root = await navigator.storage.getDirectory()
+      const dir = await root.getDirectoryHandle(DIR, { create: true })
+      try { await dir.removeEntry(msg.name) } catch (e) { if (!e || e.name !== 'NotFoundError') throw e }
+      value = true
+    } else {
+      throw new Error('unknown op ' + msg.op)
+    }
+    self.postMessage({ id, ok: true, value })
+  } catch (e) {
+    self.postMessage({ id, ok: false, name: (e && e.name) || '', error: (e && e.message) || String(e) })
+  }
+}
+`
+
+class OpfsResumeStore {
+  constructor(env) {
+    const g = globalThis
+    const e = env || {}
+    this._indexedDB = e.indexedDB || g.indexedDB || null
+    this._storage = e.storage || (g.navigator && g.navigator.storage) || null
+    this._Worker = e.Worker || g.Worker || null
+    this._Blob = e.Blob || g.Blob || null
+    this._URL = e.URL || g.URL || null
+    this._dbPromise = null
+    this._dirPromise = null
+    this._worker = null
+    this._workerUrl = ''
+    this._seq = 0
+    this._pending = new Map()
+  }
+
+  async available() {
+    if (
+      !this._indexedDB ||
+      !this._storage ||
+      typeof this._storage.getDirectory !== 'function' ||
+      !this._Worker ||
+      !this._Blob ||
+      !this._URL ||
+      typeof this._URL.createObjectURL !== 'function'
+    ) {
+      return false
+    }
+    try {
+      await this._db()
+      this._ensureWorker()
+      await this._call('ping')
+      return true
+    } catch {
+      this.close()
+      return false
+    }
+  }
+
+  _db() {
+    if (!this._dbPromise) {
+      this._dbPromise = new Promise((resolve, reject) => {
+        let req
+        try {
+          req = this._indexedDB.open(DB_NAME, 1)
+        } catch (e) {
+          reject(e)
+          return
+        }
+        req.onupgradeneeded = () => {
+          const db = req.result
+          if (db && !db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: 'id' })
+        }
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error || new Error('indexedDB open failed'))
+        req.onblocked = () => reject(new Error('indexedDB open blocked'))
+      })
+    }
+    return this._dbPromise
+  }
+
+  async _tx(mode, fn) {
+    const db = await this._db()
+    return await new Promise((resolve, reject) => {
+      let req
+      let tx
+      try {
+        tx = db.transaction(STORE_NAME, mode)
+        req = fn(tx.objectStore(STORE_NAME))
+      } catch (e) {
+        reject(e)
+        return
+      }
+      let result
+      req.onsuccess = () => {
+        result = req.result
+      }
+      tx.oncomplete = () => resolve(result)
+      tx.onerror = () => reject(tx.error || req.error || new Error('indexedDB transaction failed'))
+      tx.onabort = () => reject(tx.error || new Error('indexedDB transaction aborted'))
+    })
+  }
+
+  async getTask(id) {
+    const v = await this._tx('readonly', (s) => s.get(id))
+    return v || null
+  }
+
+  async putTask(task) {
+    await this._tx('readwrite', (s) => s.put({ ...task }))
+  }
+
+  async deleteTask(id) {
+    await this._tx('readwrite', (s) => s.delete(id))
+  }
+
+  async listTasks(inviteKey) {
+    const all = (await this._tx('readonly', (s) => s.getAll())) || []
+    return all
+      .filter((t) => t && (!inviteKey || t.inviteKey === inviteKey))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  }
+
+  _ensureWorker() {
+    if (this._worker) return this._worker
+    if (!this._Worker || !this._Blob || !this._URL || typeof this._URL.createObjectURL !== 'function') {
+      throw new SdkError(ERR.UNSUPPORTED_SAVE, 'OPFS worker unavailable')
+    }
+    const blob = new this._Blob([OPFS_WORKER_SRC], { type: 'text/javascript' })
+    this._workerUrl = this._URL.createObjectURL(blob)
+    const worker = new this._Worker(this._workerUrl)
+    worker.onmessage = (ev) => {
+      const msg = ev.data || {}
+      const p = this._pending.get(msg.id)
+      if (!p) return
+      this._pending.delete(msg.id)
+      if (msg.ok) {
+        p.resolve(msg.value)
+      } else {
+        const err = new Error(msg.error || 'OPFS worker error')
+        if (msg.name) err.name = msg.name
+        p.reject(err)
+      }
+    }
+    worker.onerror = (ev) => {
+      const err = new Error((ev && ev.message) || 'OPFS worker error')
+      for (const p of this._pending.values()) p.reject(err)
+      this._pending.clear()
+    }
+    this._worker = worker
+    return worker
+  }
+
+  _call(op, payload = {}, transfer = []) {
+    const worker = this._ensureWorker()
+    const id = ++this._seq
+    return new Promise((resolve, reject) => {
+      this._pending.set(id, { resolve, reject })
+      try {
+        worker.postMessage({ id, op, ...payload }, transfer)
+      } catch (e) {
+        this._pending.delete(id)
+        reject(e)
+      }
+    })
+  }
+
+  _dir() {
+    if (!this._dirPromise) {
+      this._dirPromise = (async () => {
+        const root = await this._storage.getDirectory()
+        return root.getDirectoryHandle(DIR_NAME, { create: true })
+      })()
+    }
+    return this._dirPromise
+  }
+
+  async partSize(name) {
+    const v = await this._call('size', { name })
+    return typeof v === 'number' ? v : -1
+  }
+
+  async openPart(name, done, opts = {}) {
+    await this._call('open', { name, done: Number(done) || 0, reset: Boolean(opts.reset) })
+  }
+
+  async writePart(name, at, bytes) {
+    const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+    const ab = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)
+    await this._call('write', { name, at, data: ab }, [ab])
+  }
+
+  async closePart(name) {
+    await this._call('close', { name })
+  }
+
+  async removePart(name) {
+    await this._call('remove', { name })
+  }
+
+  async getFile(name) {
+    await this.closePart(name)
+    const dir = await this._dir()
+    const fh = await dir.getFileHandle(name)
+    return await fh.getFile()
+  }
+
+  async sha256Part(name) {
+    const file = await this.getFile(name)
+    const hash = new Sha256()
+    for (let off = 0; off < file.size; off += COPY_CHUNK) {
+      const buf = new Uint8Array(await file.slice(off, Math.min(file.size, off + COPY_CHUNK)).arrayBuffer())
+      if (buf.length) hash.update(buf)
+    }
+    return hash.digestHex()
+  }
+
+  close() {
+    const err = new Error('resume store closed')
+    for (const p of this._pending.values()) p.reject(err)
+    this._pending.clear()
+    const worker = this._worker
+    this._worker = null
+    if (worker) {
+      try {
+        worker.terminate()
+      } catch {}
+    }
+    if (this._workerUrl && this._URL && typeof this._URL.revokeObjectURL === 'function') {
+      try {
+        this._URL.revokeObjectURL(this._workerUrl)
+      } catch {}
+    }
+    this._workerUrl = ''
+    this._dbPromise = null
+    this._dirPromise = null
+  }
+}
+
+/** createResumeStore(env) -> resume store 或 null（env.resumeStore 供测试注入）。 */
+function createResumeStore(env) {
+  if (env && Object.prototype.hasOwnProperty.call(env, 'resumeStore')) return env.resumeStore || null
+  const g = globalThis
+  const storage = (env && env.storage) || (g.navigator && g.navigator.storage) || null
+  const idb = (env && env.indexedDB) || g.indexedDB || null
+  const worker = (env && env.Worker) || g.Worker || null
+  const blob = (env && env.Blob) || g.Blob || null
+  const url = (env && env.URL) || g.URL || null
+  if (!storage || typeof storage.getDirectory !== 'function' || !idb || !worker || !blob || !url) return null
+  if (typeof url.createObjectURL !== 'function' || typeof url.revokeObjectURL !== 'function') return null
+  return new OpfsResumeStore(env)
+}
+
+/**
+ * stageToPart: 把 body 的字节顺序写入 OPFS `.part`，每写一段后持久化元数据 checkpoint。
+ * 完成时重新从 `.part` 读整文件 sha256；不符会清理临时文件并抛 ERR_SHA_MISMATCH。
+ */
+async function stageToPart(opts = {}) {
+  const { body, total, sha, store, partName, startDone = 0, onProgress } = opts
+  if (!body || typeof body.read !== 'function') throw new SdkError(ERR.PROTOCOL, 'stageToPart: body reader required')
+  if (!Number.isFinite(total) || total < 0) throw new SdkError(ERR.PROTOCOL, 'stageToPart: invalid total')
+  const expected = String(sha || '').toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(expected)) throw new SdkError(ERR.PROTOCOL, 'stageToPart: expected sha256 required')
+  let task = { ...opts.task }
+  let done = Number(startDone) || 0
+  let lastReport = 0
+  const report = (phase) => {
+    if (typeof onProgress !== 'function') return
+    const now = Date.now()
+    if (phase === 'download' && done !== total && now - lastReport < 60) return
+    lastReport = now
+    try {
+      onProgress({ phase, done, total })
+    } catch {}
+  }
+  report('download')
+  for (;;) {
+    const piece = await body.read()
+    if (piece === null || piece === undefined) break
+    if (!piece.length) continue
+    if (!(piece instanceof Uint8Array)) throw new SdkError(ERR.PROTOCOL, 'stageToPart: body must return Uint8Array')
+    if (done + piece.length > total) throw new SdkError(ERR.PROTOCOL, `stageToPart: received ${done + piece.length} > ${total} bytes`)
+    await store.writePart(partName, done, piece)
+    done += piece.length
+    task = { ...task, done, state: 'downloading', updatedAt: Date.now() }
+    await store.putTask(task)
+    report('download')
+  }
+  if (done !== total) {
+    throw new SdkError(ERR.SHA_MISMATCH, `staged save size mismatch: got ${done}, want ${total}`)
+  }
+  const got = await store.sha256Part(partName)
+  if (got !== expected) {
+    try {
+      await store.removePart(partName)
+    } catch {}
+    try {
+      await store.deleteTask(task.id)
+    } catch {}
+    throw new SdkError(ERR.SHA_MISMATCH, `staged save sha256 mismatch: got ${got}, want ${expected}`)
+  }
+  task = { ...task, done, state: 'complete', updatedAt: Date.now() }
+  await store.putTask(task)
+  report('download')
+  return task
+}
+
+/**
+ * exportStaged: 把已校验完成的 OPFS `.part` 导出到用户文件（FSA 流式拷贝，或 Blob 下载回退）。
+ * 导出成功后才删除 OPFS 临时文件与 IndexedDB 元数据；用户取消保存选择器会保留临时文件。
+ */
+async function exportStaged(opts = {}) {
+  const { store, task, env, onProgress } = opts
+  if (!store || !task) throw new SdkError(ERR.PROTOCOL, 'exportStaged: store and task required')
+  const e = env || {}
+  const total = Number(task.size) || 0
+  const fileName = String(task.name || 'download')
+  const file = await store.getFile(task.partName)
+  if (Number(file.size) !== total) {
+    throw new SdkError(ERR.SHA_MISMATCH, `staged file size changed: got ${file.size}, want ${total}`)
+  }
+  const cleanup = async () => {
+    try {
+      await store.removePart(task.partName)
+    } catch {}
+    try {
+      await store.deleteTask(task.id)
+    } catch {}
+  }
+  const report = (phase, done) => {
+    if (typeof onProgress !== 'function') return
+    try {
+      onProgress({ phase, done, total })
+    } catch {}
+  }
+
+  if (typeof e.showSaveFilePicker === 'function') {
+    const handle = await e.showSaveFilePicker({ suggestedName: fileName })
+    const writable = await handle.createWritable()
+    let closed = false
+    let done = 0
+    try {
+      for (let off = 0; off < file.size; off += COPY_CHUNK) {
+        const chunk = new Uint8Array(await file.slice(off, Math.min(file.size, off + COPY_CHUNK)).arrayBuffer())
+        if (!chunk.length) continue
+        await writable.write(chunk)
+        done += chunk.length
+        report('export', done)
+      }
+      if (done !== total) throw new SdkError(ERR.SHA_MISMATCH, `export size mismatch: got ${done}, want ${total}`)
+      await writable.close()
+      closed = true
+      await cleanup()
+      report('saved', done)
+      return { bytes: done, shaOk: true, name: fileName, via: 'fsa' }
+    } catch (err) {
+      if (!closed) {
+        try {
+          await writable.abort()
+        } catch {}
+      }
+      throw err
+    }
+  }
+
+  const BlobCtor = e.Blob || globalThis.Blob
+  const URLImpl = e.URL || globalThis.URL
+  const doc = e.document || globalThis.document
+  if (
+    typeof BlobCtor !== 'function' ||
+    !URLImpl ||
+    typeof URLImpl.createObjectURL !== 'function' ||
+    !doc ||
+    typeof doc.createElement !== 'function'
+  ) {
+    throw new SdkError(ERR.UNSUPPORTED_SAVE, 'no way to export staged file: showSaveFilePicker/Blob unavailable')
+  }
+  const blob = typeof file.slice === 'function' && typeof file.size === 'number' ? file : new BlobCtor([file])
+  const url = URLImpl.createObjectURL(blob)
+  const a = doc.createElement('a')
+  a.href = url
+  a.download = fileName
+  a.rel = 'noopener'
+  if (doc.body && typeof doc.body.appendChild === 'function') doc.body.appendChild(a)
+  try {
+    a.click()
+  } finally {
+    if (doc.body && typeof doc.body.removeChild === 'function') {
+      try {
+        doc.body.removeChild(a)
+      } catch {}
+    }
+  }
+  await cleanup()
+  const revoke = () => {
+    try {
+      URLImpl.revokeObjectURL(url)
+    } catch {}
+  }
+  if (typeof e.setTimeout === 'function') e.setTimeout(revoke, 1000)
+  else revoke()
+  report('saved', total)
+  return { bytes: total, shaOk: true, name: fileName, via: 'blob', downloaded: true }
+}
 // ---- web/sdk/index.js ----
 // index.js — connect(uri, opts) → Client（web/sdk facade，见 docs/spec/modules.md §9）。
 //   const client = await connect('p2pdrive://<nodeID>?s=...&t=...', { onProgress })
@@ -1442,6 +1925,13 @@ function baseName(p) {
   const s = String(p || '')
   const i = s.lastIndexOf('/')
   return i >= 0 ? s.slice(i + 1) : s
+}
+
+function splitEntryPath(p) {
+  const s = String(p || '')
+  const i = s.indexOf('/')
+  if (i <= 0 || i === s.length - 1) throw new SdkError(ERR.NOT_FOUND, `path must look like "collection/entrypath": "${s}"`)
+  return { collection: s.slice(0, i), entryPath: s.slice(i + 1) }
 }
 
 /** findEntry(snapshot, 'collection/entrypath') -> { collection, path, sha, size }（path 是合集内相对路径）。 */
@@ -1841,6 +2331,8 @@ class Client {
     this._closed = false
     this._abortErr = null
     this._abortHook = null
+    this._resumeStore = undefined
+    this._inviteKeyPromise = null
   }
 
   get node() {
@@ -2047,15 +2539,15 @@ class Client {
    * entry.sha/size 未变，再构造新 reader 从断点继续。saveStream 本身看不到断线，
    * 因此 FSA 的 writable 不会被 abort，增量 Sha256 也自然保持。
    */
-  _resumableBody(e, mode, initialBody, manifest, saveOpts, meta, via, onP) {
+  _resumableBody(e, mode, initialBody, manifest, saveOpts, meta, via, onP, start = {}) {
     const chunkOpts = this._chunkOpts()
     const reconnectEnabled = saveOpts.reconnect !== false && this._opts.reconnect !== false
     const rawMax = Number(saveOpts.reconnectAttempts ?? this._opts.reconnectAttempts)
     const maxReconnects = Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 3
     let chunkReader = mode === 'chunk' ? initialBody : null
     let blobBody = mode === 'blob' ? initialBody : null
-    let nextIdx = 0
-    let bytesRead = 0
+    let nextIdx = mode === 'chunk' && initialBody && Number.isSafeInteger(initialBody.idx) ? initialBody.idx : 0
+    let bytesRead = mode === 'blob' ? Math.max(0, Math.floor(Number(start.offset) || 0)) : 0
     let reconnectsUsed = 0
     let closed = false
     const resumeOffset = () => {
@@ -2152,9 +2644,314 @@ class Client {
     return reader
   }
 
-  /** save(path, {name?, onProgress?}) -> Promise<{bytes, shaOk:true}>；sha/size 不符 reject ERR_SHA_MISMATCH。 */
+  async _getResumeStore() {
+    if (this._resumeStore === undefined) {
+      const candidate = createResumeStore(this._opts.env)
+      let ok = false
+      if (candidate) {
+        try {
+          ok = typeof candidate.available === 'function' ? await candidate.available() : true
+        } catch {
+          ok = false
+        }
+      }
+      if (ok) {
+        this._resumeStore = candidate
+      } else {
+        this._resumeStore = null
+        if (candidate && typeof candidate.close === 'function') {
+          try {
+            candidate.close()
+          } catch {}
+        }
+      }
+    }
+    return this._resumeStore
+  }
+
+  async _inviteKey() {
+    if (!this._inviteKeyPromise) {
+      const inv = this.invite || {}
+      const raw = `p2pdrive-resume-v1|${inv.nodeId || ''}|${inv.signal || ''}`
+      this._inviteKeyPromise = sha256Hex(new TextEncoder().encode(raw))
+    }
+    return this._inviteKeyPromise
+  }
+
+  async _taskId(inviteKey, collection, entryPath) {
+    const raw = `task|${inviteKey}|${collection}/${entryPath}`
+    return sha256Hex(new TextEncoder().encode(raw))
+  }
+
+  /** listPending() -> 当前 invite 下尚未导出/未完成的续传任务（按 updatedAt 倒序）。 */
+  async listPending() {
+    const store = await this._getResumeStore()
+    if (!store) return []
+    const inviteKey = await this._inviteKey()
+    const tasks = await store.listTasks(inviteKey)
+    return (Array.isArray(tasks) ? tasks : []).map((t) => ({ ...t }))
+  }
+
+  /** exportPending(path, {name?, onProgress?}) -> 把已校验完成的 OPFS 暂存文件导出到用户文件。 */
+  async exportPending(path, opts = {}) {
+    const store = await this._getResumeStore()
+    if (!store) throw new SdkError(ERR.UNSUPPORTED_SAVE, 'resumable download storage is unavailable')
+    const { collection, entryPath } = splitEntryPath(path)
+    const inviteKey = await this._inviteKey()
+    const id = await this._taskId(inviteKey, collection, entryPath)
+    const task = await store.getTask(id)
+    if (!task || task.inviteKey !== inviteKey) throw new SdkError(ERR.NOT_FOUND, `no pending download: "${path}"`)
+    if (task.state !== 'complete') throw new SdkError(ERR.PROTOCOL, `download is not complete: "${path}"`)
+    const meta = { path: `${task.collection}/${task.path}`, name: task.name, sha: task.sha, size: task.size }
+    const via = task.mode === 'chunk' ? { mode: 'chunk', chunkCount: Number(task.chunkCount) || 0, chunkSize: Number(task.chunkSize) || 0 } : { mode: task.mode || 'blob' }
+    const env = this._opts.env || defaultSaveEnv()
+    const res = await exportStaged({
+      store,
+      task,
+      env,
+      onProgress: (q) => {
+        const ev = { ...q, ...meta, ...via }
+        if (typeof opts.onProgress === 'function') {
+          try {
+            opts.onProgress(ev)
+          } catch {}
+        }
+        this._emit(ev)
+      },
+    })
+    const doneEv = { phase: 'done', ...meta, ...via, done: res.bytes, total: task.size, shaOk: true, exported: true }
+    if (typeof opts.onProgress === 'function') {
+      try {
+        opts.onProgress(doneEv)
+      } catch {}
+    }
+    this._emit(doneEv)
+    return res
+  }
+
+  /** deletePending(path) -> 删除该条目未完成/未导出的 OPFS 暂存文件与元数据。 */
+  async deletePending(path) {
+    const store = await this._getResumeStore()
+    if (!store) return false
+    const { collection, entryPath } = splitEntryPath(path)
+    const inviteKey = await this._inviteKey()
+    const id = await this._taskId(inviteKey, collection, entryPath)
+    const task = await store.getTask(id)
+    if (!task) return false
+    try {
+      await store.removePart(task.partName || `${id}.part`)
+    } catch {}
+    await store.deleteTask(id)
+    return true
+  }
+
+  async _saveStaged(e, opts, store) {
+    const fileName = opts.name || baseName(e.path)
+    const meta = { path: `${e.collection}/${e.path}`, name: fileName, sha: e.sha, size: e.size }
+    const onP = (q) => {
+      if (typeof opts.onProgress === 'function') {
+        try {
+          opts.onProgress(q)
+        } catch {}
+      }
+      this._emit(q)
+    }
+    const inviteKey = await this._inviteKey()
+    const id = await this._taskId(inviteKey, e.collection, e.path)
+    const partName = `${id}.part`
+    let task = null
+    try {
+      task = await store.getTask(id)
+    } catch {}
+    if (
+      task &&
+      (task.inviteKey !== inviteKey ||
+        task.collection !== e.collection ||
+        task.path !== e.path ||
+        task.sha !== e.sha ||
+        Number(task.size) !== e.size)
+    ) {
+      try {
+        await store.removePart(task.partName || partName)
+      } catch {}
+      try {
+        await store.deleteTask(task.id || id)
+      } catch {}
+      task = null
+    }
+    if (task && task.state === 'complete') {
+      const actual = await store.partSize(partName)
+      if (actual === e.size) {
+        const via = task.mode === 'chunk'
+          ? { mode: 'chunk', chunkCount: Number(task.chunkCount) || 0, chunkSize: Number(task.chunkSize) || 0 }
+          : { mode: task.mode || 'blob' }
+        onP({ phase: 'staged', ...meta, ...via, done: e.size, total: e.size, shaOk: true, complete: true, resumed: true })
+        return { bytes: e.size, shaOk: true, name: fileName, via: 'opfs', staged: true, complete: true, resumed: true }
+      }
+      try {
+        await store.removePart(partName)
+      } catch {}
+      try {
+        await store.deleteTask(id)
+      } catch {}
+      task = null
+    }
+    let startDone = 0
+    let reset = true
+    if (task && task.state === 'downloading') {
+      const rawDone = Number(task.done)
+      const want = Number.isSafeInteger(rawDone) && rawDone >= 0 && rawDone <= e.size ? rawDone : 0
+      const actual = await store.partSize(partName)
+      if (actual >= want && want > 0) {
+        startDone = want
+        reset = false
+        try {
+          await store.openPart(partName, startDone)
+        } catch {
+          startDone = 0
+          reset = true
+        }
+      } else if (want === 0) {
+        startDone = 0
+        reset = true
+      } else {
+        task = null
+      }
+    }
+    if (reset) {
+      startDone = 0
+      try {
+        await store.removePart(partName)
+      } catch {}
+      await store.openPart(partName, 0, { reset: true })
+    }
+
+    let mode = 'blob'
+    let manifest = null
+    let initialBody = null
+    const openBlobAt = async (off) => {
+      const { header, body } = await this.rpc.blobOpen(e.sha, { off, n: 0 })
+      if (!header || header.sha !== e.sha || header.size !== e.size || header.off !== off) {
+        try {
+          body.close()
+        } catch {}
+        throw new SdkError(ERR.PROTOCOL, 'blob.open resume header mismatch')
+      }
+      return body
+    }
+    if (startDone > 0) {
+      if (task && task.mode === 'chunk') {
+        try {
+          manifest = await this.rpc.fetchChunkManifest(e.sha)
+          if (
+            !manifest ||
+            (manifest.fileSha && manifest.fileSha !== e.sha) ||
+            manifest.size !== e.size ||
+            !Array.isArray(manifest.chunks) ||
+            manifest.chunks.length !== manifest.chunkCount ||
+            !(manifest.chunkSize > 0)
+          ) {
+            throw new SdkError(ERR.PROTOCOL, 'chunk manifest mismatch while resuming')
+          }
+          if (startDone % manifest.chunkSize !== 0) throw new SdkError(ERR.PROTOCOL, 'resume offset is not chunk aligned')
+          const startIndex = startDone / manifest.chunkSize
+          if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex > manifest.chunks.length) {
+            throw new SdkError(ERR.PROTOCOL, 'resume chunk index out of range')
+          }
+          if (startIndex < manifest.chunks.length) {
+            const ch = manifest.chunks[startIndex]
+            if (!ch || ch.i !== startIndex || ch.off !== startDone || !Number.isSafeInteger(ch.n) || ch.n < 0) {
+              throw new SdkError(ERR.PROTOCOL, 'resume chunk offset mismatch')
+            }
+          }
+          mode = 'chunk'
+          initialBody = new ChunkBodyReader(this.rpc, manifest, this._chunkOpts({ startIndex }))
+        } catch (err) {
+          if (!err || err.code !== ERR.UNSUPPORTED) throw err
+          initialBody = await openBlobAt(startDone)
+          mode = 'blob'
+          manifest = null
+        }
+      } else {
+        initialBody = await openBlobAt(startDone)
+        mode = 'blob'
+        manifest = null
+      }
+    } else {
+      const opened = await this._openBody(e, { off: 0 })
+      mode = opened.mode
+      manifest = opened.manifest
+      initialBody = opened.body
+    }
+    const via = mode === 'chunk'
+      ? { mode, chunkCount: manifest.chunkCount, chunkSize: manifest.chunkSize }
+      : { mode }
+    const baseTask = {
+      id,
+      inviteKey,
+      key: meta.path,
+      collection: e.collection,
+      path: e.path,
+      sha: e.sha,
+      size: e.size,
+      name: fileName,
+      partName,
+      mode,
+      chunkSize: manifest ? manifest.chunkSize : 0,
+      chunkCount: manifest ? manifest.chunkCount : 0,
+      done: startDone,
+      state: 'downloading',
+      updatedAt: Date.now(),
+    }
+    try {
+      await store.putTask(baseTask)
+    } catch (err) {
+      try {
+        initialBody.close()
+      } catch {}
+      throw err
+    }
+    onP({ phase: 'download', ...meta, ...via, done: startDone, total: e.size, resumed: startDone > 0 })
+    const resumable = this._resumableBody(e, mode, initialBody, manifest, opts, meta, via, onP, {
+      offset: mode === 'blob' ? startDone : 0,
+    })
+    try {
+      const complete = await stageToPart({
+        body: resumable,
+        total: e.size,
+        sha: e.sha,
+        store,
+        task: baseTask,
+        partName,
+        startDone,
+        onProgress: (q) => onP({ ...meta, ...via, ...q }),
+      })
+      onP({
+        phase: 'staged',
+        ...meta,
+        ...via,
+        done: complete.done,
+        total: e.size,
+        shaOk: true,
+        complete: true,
+        resumed: startDone > 0,
+      })
+      return { bytes: complete.done, shaOk: true, name: fileName, via: 'opfs', staged: true, complete: true, resumed: startDone > 0 }
+    } finally {
+      try {
+        resumable.close()
+      } catch {}
+    }
+  }
+
+  /** save(path, {name?, onProgress?, resume?}) -> Promise<{bytes, shaOk:true, ...}>；sha/size 不符 reject ERR_SHA_MISMATCH。
+   * opts.resume=true 且浏览器支持 OPFS+IndexedDB 时走 P1b 暂存续传，返回 staged:true，随后用 exportPending() 导出。 */
   async save(path, opts = {}) {
     const e = await this._resolve(path)
+    if (opts.resume === true) {
+      const store = await this._getResumeStore()
+      if (store) return await this._saveStaged(e, opts, store)
+    }
     const fileName = opts.name || baseName(e.path)
     const meta = { path: `${e.collection}/${e.path}`, name: fileName, sha: e.sha, size: e.size }
     const onP = (q) => {
@@ -2209,6 +3006,13 @@ class Client {
     try {
       this.signaling.close()
     } catch {}
+    const resumeStore = this._resumeStore
+    this._resumeStore = null
+    if (resumeStore && typeof resumeStore.close === 'function') {
+      try {
+        resumeStore.close()
+      } catch {}
+    }
     this._emit({ phase: 'closed', nodeId: this.invite.nodeId })
   }
 }

@@ -122,13 +122,14 @@ L0 内核     core
 
 ## 9. `web`（L3）
 
-- 当前 `1214` 分支目录：
-  - `sdk/`：零依赖 ESM。`index.js`（`connect(uri, opts) → Client`：`node/scope/hasCap/share/open/save/ping/close`；`chunk.v1` 时 manifest + `x.chunk.open` 逐块校验，旧节点或 `off>0` 回退 `blob.open`；`ChunkBodyReader` 整块缓冲、单块重试默认 3 次）；`invite.js`、`signal.js`、`rtc.js`（`classic`，DataChannel `ctl` + JSON init）、`mux.js`（9 字节帧）、`rpc.js`（4 方法 + `x.chunk.*`）、`sha256.js`、`save.js`（File System Access API 流式写盘，缺 API 回退 Blob 校验后下载）、`errors.js`。
-  - `panel/panel.html`：由 `build.mjs` 将 SDK 内联的单文件浏览器控制台。
+- 目录（全部在 `1214`）：
+  - `sdk/`：零依赖 ESM。`index.js`（`connect(uri, opts) → Client`：`node/scope/hasCap/share/open/save/ping/close`；P1a `reconnect()` + `_resumableBody`；P1b `listPending/exportPending/deletePending`，`save(path,{resume:true})` 走暂存续传；`chunk.v1` 时 manifest + `x.chunk.open` 逐块校验，旧节点或 `off>0` 回退 `blob.open`；`ChunkBodyReader` 整块缓冲、单块重试默认 3 次）；`invite.js`、`signal.js`、`rtc.js`（`classic`，DataChannel `ctl` + JSON init）、`mux.js`（9 字节帧）、`rpc.js`（4 方法 + `x.chunk.*`）、`sha256.js`、`save.js`（File System Access API 流式写盘，缺 API 回退 Blob 校验后下载）、`resume.js`（P1b 路线 A：OPFS `.part` + IndexedDB 元数据，Worker 同步句柄，`stageToPart/exportStaged`）、`errors.js`。
+  - `panel/panel.html`：由 `build.mjs` 将 SDK 内联的单文件浏览器控制台（`save` 默认直接保存，不启用 `resume`）。
   - `console/`：本地管理台静态资源（`index.html` / `console.css` / `console.js` / `embed.go` 内嵌进二进制），只调本地 `api`。
+  - `console-pages/`：GitHub Pages 只读控制台，单文件 `index.html` 内联 SDK（`node web/console-pages/build.mjs` 重建）；支持 P1a 断线重连与 P1b 刷新续传/导出，不支持 OPFS 时回退直接保存。
 - 浏览器约束：只能走 `classic`；`showSaveFilePicker` 不可用时回退为内存 Blob（大文件建议用支持该 API 的 Chromium）。
-- GitHub Pages 控制台在独立分支 `1214-web-console` 的 `web/console-pages/` 构建并发布；该分支的 SDK 额外支持同页面断线自动重连续传（P1a），P1b 刷新后续传未做。
-- 测试：`node --test web/sdk`（仅 CI）。覆盖 sha256、invite、mux 字节对拍、rpc、signal/rtc 伪实现、save 双路径、client chunk/blob 回退、panel 内联一致性。
+- Pages 发布：`.github/workflows/pages.yml` 在 `1214` push 时校验构建一致并推送 `index.html` + `.nojekyll` 到 `gh-pages` 分支；`1214-web-console` 分支已删除。
+- 测试：`node --test web/sdk`（仅 CI）。覆盖 sha256、invite、mux 字节对拍、rpc、signal/rtc 伪实现、save 双路径、client chunk/blob 回退、P1a 重连续传、P1b OPFS/内存 store 刷新续传与导出、panel/console-pages 内联一致性。
 
 ## 10. `cmd/p2pdrive`（L3）
 
@@ -161,6 +162,6 @@ cmdPull
 | `go` job | `go mod tidy` 检查 / gofmt / build / vet / test / check-deps | 各模块单测、依赖方向 |
 | `web` job | `node --test web/sdk` | SDK 纯函数、rpc、chunk 回退、保存 |
 | `e2e` job | `scripts/e2e.sh` + `scripts/smoke-perf.sh` | 真实节点 List / Pull（分块 + 续传）/ BrowserSave（headless Chrome）；32 MiB 回环 QUIC 吞吐冒烟 |
-| Pages | `Deploy web console to Pages`（分支 `1214-web-console`） | 构建 Pages 控制台并部署 |
+| Pages | `Deploy web console to Pages`（`1214` push → `gh-pages` 分支） | 校验并构建 `web/console-pages/index.html`，推送到 `gh-pages` |
 
 本地不跑 Go/Node 测试（CI-only 约束）；详见 `.github/workflows/ci.yml`。

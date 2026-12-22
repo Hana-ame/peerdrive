@@ -4,14 +4,14 @@
 
 节点把本地文件登记进合集（Collection），生成带版本号的 `ShareSnapshot`；另一端的 CLI 或浏览器拿着 `p2pdrive://` 邀请 URI 直连上来，只读浏览、按 range/分块读取、校验 SHA-256 后保存。零账号、零中心存储。
 
-> 集成分支：`1214`。网页控制台在 `1214-web-console` 分支构建并发布到 GitHub Pages。项目当前为开发预览，尚未正式部署。
+> 集成分支：`1214`。网页控制台源码在 `web/console-pages/`，构建产物由工作流发布到 `gh-pages` 分支（GitHub Pages）。项目当前为开发预览，节点服务尚未正式部署。
 
 ## 架构
 
 10 个模块、4 层，import 只向下（CI 由 `scripts/check-deps.sh` 检查）：
 
 ```
-L3 入口   cmd/p2pdrive（单二进制）  api（本地 HTTP+SSE+管理台）  web（sdk / panel / console；Pages 在独立分支）
+L3 入口   cmd/p2pdrive（单二进制）  api（本地 HTTP+SSE+管理台）  web（sdk / panel / console / console-pages）
 L2 业务   rpc（drive 协议）  library（合集+共享快照）  transfer（取数/保存/分块下载）
 L1 适配   blob（CAS+分块索引+外部引用）  net（信令+打洞+多路流）  identity（Ed25519+token+准入）
 L0 内核   core（类型+线上契约+错误码，仅 stdlib）
@@ -41,7 +41,7 @@ p2pdrive ls "$INVITE" --proto quic
 p2pdrive pull "$INVITE" media/movies/movie.mkv --out ./download --proto quic
 ```
 
-浏览器只能走 `classic`：给浏览器供文件的节点用 `p2pdrive serve --proto classic`。本地管理台与 API 共用 `--api` 地址，启动后打开 <http://127.0.0.1:7460/>。网页控制台（GitHub Pages，branch `1214-web-console`）：<https://hana-ame.github.io/peerdrive/>。
+浏览器只能走 `classic`：给浏览器供文件的节点用 `p2pdrive serve --proto classic`。本地管理台与 API 共用 `--api` 地址，启动后打开 <http://127.0.0.1:7460/>。网页控制台（GitHub Pages，源码在 `web/console-pages/`，产物在 `gh-pages` 分支）：<https://hana-ame.github.io/peerdrive/>。
 
 ## CLI 子命令
 
@@ -60,9 +60,9 @@ p2pdrive pull "$INVITE" media/movies/movie.mkv --out ./download --proto quic
 
 ## 当前状态
 
-- **已实现**：10 个模块 + CLI 全部接线；本地管理台（四屏、登录、浏览器下载/Range）；外部引用与分块 manifest；CLI `pull` 与本地管理台传输在远端声明 `chunk.v1` 时走 `ChunkFetcher` 并发分块下载（`.part.state` 位图续传、LimitReader 防 OOM、整文件校验），取不到 manifest 或元数据不匹配时回退 `blob.open` 顺序续传；Web SDK 支持 `chunk.v1` 分块预览/保存与旧节点回退。
+- **已实现**：10 个模块 + CLI 全部接线；本地管理台（四屏、登录、浏览器下载/Range）；外部引用与分块 manifest；CLI `pull` 与本地管理台传输在远端声明 `chunk.v1` 时走 `ChunkFetcher` 并发分块下载（`.part.state` 位图续传、LimitReader 防 OOM、整文件校验），取不到 manifest 或元数据不匹配时回退 `blob.open` 顺序续传；Web SDK 支持 `chunk.v1` 分块预览/保存与旧节点回退；CLI `ls`/`pull` 与管理台出站拉取支持 `--secret`；Pages 控制台支持同页面断线重连续传（P1a）与刷新/重开页面后续传（P1b，OPFS `.part` + IndexedDB 元数据，路线 A）。
 - **验证**：GitHub Actions `go` / `web` / `e2e` 三个 job。`scripts/e2e.sh` 覆盖三条黄金链路（List / Pull / BrowserSave）；`scripts/smoke-perf.sh` 做本地回环吞吐冒烟（每次运行输出读数，不设硬阈值）。
-- **已知限制**：真实公网 NAT 穿透端到端联调未跑（仅 STUN，无 TURN 中转）；本地开发与验证遵循 CI-only，不在本地跑 Go/Node 测试；Pages 控制台仅完成同页面断线自动重连（P1a），刷新页面后续传（P1b）待办；CLI `ls` / `pull` 无 `--secret` 参数，连接启用 `--secret` 的 `quic` / `hy2` 节点时无法派生匹配的传输层密钥（`classic` 不走该密钥）。
+- **已知限制**：真实公网 NAT 穿透端到端联调未跑（仅 STUN，无 TURN 中转）；本地开发与验证遵循 CI-only，不在本地跑 Go/Node 测试；Pages 刷新续传依赖浏览器 OPFS + IndexedDB（路线 A，暂存与导出目标会临时占双份磁盘），不支持 OPFS 同步句柄或没有 `showSaveFilePicker` 的浏览器/手机端回退直接 Blob 保存，大文件仍有 OOM 风险。
 - **明确不做**：分享站 / seed / cache / 搜索 / 审核 / 激励 / 多源调度器本身（未来另起 repo）；不做服务端转码 / 预览、账号体系、按人吊销。
 
 详见 [STATUS.md](STATUS.md) 与 [CHANGELOG.md](CHANGELOG.md)。

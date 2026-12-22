@@ -6,7 +6,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `index.js` | `connect(uri, opts) → Client`：`node / scope / hasCap() / supportsChunks / share() / open(path,{off}) / save(path,{name,onProgress}) / ping() / close()`；节点声明 `chunk.v1` 且 `off=0` 时按 manifest + `x.chunk.open` 分块读取并逐块校验 sha256，否则回退 `blob.open`；`ChunkBodyReader` 按 1 MiB 整块缓冲，单块超时/截断/校验失败自动重试（默认 3 次） |
+| `index.js` | `connect(uri, opts) → Client`：`node / scope / hasCap() / supportsChunks / share() / open(path,{off}) / save(path,{name,onProgress,resume}) / listPending() / exportPending(path) / deletePending(path) / ping() / close()`；节点声明 `chunk.v1` 且 `off=0` 时按 manifest + `x.chunk.open` 分块读取并逐块校验 sha256，否则回退 `blob.open`；`ChunkBodyReader` 按 1 MiB 整块缓冲，单块超时/截断/校验失败自动重试（默认 3 次）；P1a 断线自动重连（`reconnect()` / `ERR_ENTRY_CHANGED`） |
 | `invite.js` | `parseInvite('p2pdrive://<32hex>?s=&t=&d=')` → `{nodeId, signal, token, direct}` |
 | `signal.js` | PeerJS 兼容 WS 子集：`OPEN/OFFER/ANSWER/CANDIDATE/HEARTBEAT/LEAVE/ERROR` |
 | `rtc.js` | 浏览器做 offerer，DataChannel `ctl`，OFFER metadata `p2pd/1;proto=classic`，`ctlHandshake()` 发 `{"type":"init","proto":"classic"}` |
@@ -14,6 +14,7 @@
 | `rpc.js` | 核心 4 方法 + `x.chunk.manifest` / `x.chunk.open`（`chunk.v1`）；4 字节大端长度 + JSON；数据帧后跟原始字节 |
 | `sha256.js` | 增量 SHA-256 |
 | `save.js` | `showSaveFilePicker` 流式写盘（sha 不符 `abort()`）；无 API 时 Blob 回退（校验后才下载） |
+| `resume.js` | P1b 刷新续传（路线 A）：`createResumeStore`（Worker OPFS 同步句柄 `.part` + IndexedDB 元数据）、`stageToPart`（逐块/片段写入 + checkpoint + 整文件 sha256 校验）、`exportStaged`（FSA 流式拷贝或 Blob 回退，导出成功才清理暂存） |
 | `errors.js` | `SdkError{code,message}`：服务端码同 `core.ErrCode`，客户端码 `ERR_*` |
 
 ## 用法
@@ -29,10 +30,10 @@ c.close()
 
 ## 依赖 / 约束
 
-- 只依赖浏览器原生 API：`WebSocket`、`RTCPeerConnection`、`ReadableStream`、`showSaveFilePicker`（可选）。
+- 只依赖浏览器原生 API：`WebSocket`、`RTCPeerConnection`、`ReadableStream`、`showSaveFilePicker`（可选）；刷新续传额外使用 `navigator.storage.getDirectory()`（OPFS）+ Worker `createSyncAccessHandle()` + IndexedDB，不支持时 `save()` 自动回退直接保存。
 - 浏览器只能走 `classic`（DataChannel）；目标节点应以 `--proto classic` 启动。
-- `1214` 分支上的 SDK 只做单块重试，不做整条连接断线自动续传；同页面断线自动重连续传（P1a，`Client.reconnect()` / `ERR_ENTRY_CHANGED`）在 branch `1214-web-console` 的 `web/sdk/` 中实现。
+- P1a（同页面断线重连）与 P1b（刷新续传，路线 A）均已在 `1214` 的 `web/sdk/` 实现；Pages 控制台 `web/console-pages/index.html` 通过 `save(path,{resume:true})` + `listPending()/exportPending()` 使用刷新续传。路线 B（保存 `FileSystemFileHandle` 后 `keepExistingData` 续写）未实现。
 
 ## 测试（CI-only：`node --test web/sdk`，本地不跑）
 
-`*.test.mjs` 覆盖 sha256 向量、invite、mux 字节对拍、rpc `x.chunk.*`、signal/rtc 伪实现、save 双路径、client 端到端（chunk.v1 分块校验/篡改拒绝/UNSUPPORTED 回退）、`panel.html` 内联一致性。
+`*.test.mjs` 覆盖 sha256 向量、invite、mux 字节对拍、rpc `x.chunk.*`、signal/rtc 伪实现、save 双路径、client 端到端（chunk.v1 分块校验/篡改拒绝/UNSUPPORTED 回退）、P1a 断线重连续传、P1b 刷新续传/导出/暂存清理、`panel.html` 与 `console-pages/index.html` 内联一致性。

@@ -143,14 +143,15 @@ p2pdrive serve --storage ./node \
 
 “鉴权 = 是”表示设置了 `--admin-token` 时需要 `Authorization: Bearer <token>`、`?token=` 或 `pd_admin` cookie；未设置 token 时仅允许回环地址访问。
 
-## Pages 控制台（独立分支 `1214-web-console`）
+## Pages 控制台（`web/console-pages/`）
 
-除本地管理台外，仓库另有分支 `1214-web-console` 专门维护网页端控制台，构建产物部署到 GitHub Pages：<https://hana-ame.github.io/peerdrive/>。
+除本地管理台外，仓库用 `web/console-pages/` 维护网页端控制台，源码与 `1214` 同分支；工作流构建单文件 `index.html` 并推送到 `gh-pages` 分支，GitHub Pages 地址：<https://hana-ame.github.io/peerdrive/>。
 
 - 它只使用浏览器端 `web/sdk`（WebRTC `classic` + 邀请 URI）读取远端节点，不连接本地 `api`，不能上传/登记文件；
 - 目标节点需要以 `--proto classic` 启动，并签发对应 scope 的 invite；
-- 当前已实现同页面断线自动重连续传（P1a）：断线后用原 invite 重连，`ChunkBodyReader` 按 `startIndex` 续读 / blob 模式按 `off` 续读，重连后核对 entry 的 sha/size（变化抛 `ERR_ENTRY_CHANGED`），界面显示重连次数与已续传进度；
-- 刷新页面后续传（P1b）仍待办；
+- 同页面断线重连续传（P1a）：断线后用原 invite 重连，`ChunkBodyReader` 按 `startIndex` 续读 / blob 模式按 `off` 续读，重连后核对 entry 的 sha/size（变化抛 `ERR_ENTRY_CHANGED`），界面显示重连次数与已续传进度；
+- 刷新页面 / 重开浏览器续传（P1b，路线 A）：浏览器支持 OPFS + IndexedDB 时，`Client.save(path,{resume:true})` 先通过 Worker 的 OPFS 同步句柄写 `.part` 并在每个块/片段后持久化元数据 checkpoint；整文件 sha256 校验通过后任务标记 `complete`，用户点击“保存文件”由 `exportPending()` 通过 `showSaveFilePicker` 流式拷贝（或 Blob 下载回退）导出，导出成功才清理暂存。刷新重连后用 `listPending()` 恢复“待续传/待保存”列表；暂存与导出目标会临时占双份磁盘；
+- 回退：不支持 OPFS/Worker 的浏览器自动回到原先的直接保存（FSA 或内存 Blob）；Safari/Firefox/手机端没有 `showSaveFilePicker` 时 Blob 回退大文件仍有 OOM 风险；
 - 本地管理台（本节以上）与 Pages 控制台是两套入口，互不替代。
 
 ## 内嵌

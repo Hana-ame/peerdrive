@@ -13,7 +13,8 @@
   - `web/sdk`：支持 `chunk.v1` 分块预览/保存、逐块 sha 校验，旧节点或 `off>0` 回退 `blob.open`；`panel.html` 同步重建。
 - **e2e 真断言与性能冒烟**：`scripts/e2e.sh` 覆盖 List / Pull / BrowserSave 并做真实断言（含 2.5 MiB 分块 pull 续传、headless Chrome 保存与独立 sha 校验）；`scripts/smoke-perf.sh` 跑 32 MiB 回环 QUIC pull 输出吞吐；均已加入 CI。
 - **本地管理台增强**：管理台静态资源 `go:embed` 进二进制（`web/console/embed.go` → `api.Deps.ConsoleFS`）；`/api/collections/{name}/download` 与 `/api/transfers/{id}/download` 支持 attachment、`HEAD`、单段 `Range`；管理台显示完整 sha 并支持一键复制；支持 `/#token=` 登录与 cookie 会话。
-- **Pages 控制台 P1a（branch `1214-web-console`）**：`web/sdk` 增加 `Client.reconnect()` / 断线自动重连续传 / `ERR_ENTRY_CHANGED`；Pages 控制台显示重连与已续传进度；部署到 GitHub Pages。
+- **Pages 控制台 P1a + P1b 合入 `1214`**：`web/sdk` 增加 `Client.reconnect()` / 断线自动重连续传 / `ERR_ENTRY_CHANGED`；P1b 新增 `resume.js`（路线 A：Worker OPFS 同步句柄写 `.part` + IndexedDB 元数据，`save({resume:true})` 每个块/片段 checkpoint，整文件 sha256 校验后 `exportPending()` 通过 `showSaveFilePicker` 或 Blob 回退导出，刷新/重开页面后 `listPending()` 续传或保存），Pages 控制台新增待续传/待保存/保存中 UI 与“删除暂存”；`1214-web-console` 分支合并后删除。
+- **CLI `--secret` 支持**：`ls` / `pull` 增加 `--secret`（默认 `$P2PDRIVE_SECRET`），`dialInvite` 与本地管理台 `apiPeerResolver` 出站连接把节点 secret 传入 `net.Config.Secret`，可连接启用 PSK 的 `quic` / `hy2` 节点。
 
 ### Changed
 
@@ -22,6 +23,7 @@
 - `serve` / `token` / `id` 的 `--signal` 默认改为公共 PeerJS `wss://0.peerjs.com`，`P2PDRIVE_SIGNAL` 可覆盖，`--signal ""` 关闭信令；`id` 新增 `--signal`。
 - `p2pdrive pull` 落盘保留完整 `<collection>/<entrypath>`（例如 `--out ./dl` 保存为 `./dl/media/movies/movie.mkv`）。
 - 移除了早期本地默认共享范围 `share.json` 与 `share set/show`：远端可见范围只由 token 的 `scope` 决定。
+- 网页控制台改为 `1214` 分支维护源码（`web/console-pages/`），`.github/workflows/pages.yml` 在 `1214` push 时构建并推送 `gh-pages` 分支；不再维护独立 `1214-web-console` 分支。
 
 ### 说明
 

@@ -8,17 +8,26 @@ import { Mux } from './mux.js'
 import { RpcClient, CHUNK_CAP } from './rpc.js'
 import { SdkError, ERR } from './errors.js'
 import { Sha256 } from './sha256.js'
-import { saveStream } from './save.js'
+import { saveStream, defaultSaveEnv } from './save.js'
+import { createResumeStore, stageToPart, exportStaged } from './resume.js'
 
 export { parseInvite, SdkError, buildSignalUrl, Mux, RpcClient, CHUNK_CAP }
 export { ctlHandshake, CTL_LABEL, CTL_INIT } from './rtc.js'
 export { Sha256, sha256Hex } from './sha256.js'
 export { saveStream } from './save.js'
+export { createResumeStore, stageToPart, exportStaged } from './resume.js'
 
 function baseName(p) {
   const s = String(p || '')
   const i = s.lastIndexOf('/')
   return i >= 0 ? s.slice(i + 1) : s
+}
+
+function splitEntryPath(p) {
+  const s = String(p || '')
+  const i = s.indexOf('/')
+  if (i <= 0 || i === s.length - 1) throw new SdkError(ERR.NOT_FOUND, `path must look like "collection/entrypath": "${s}"`)
+  return { collection: s.slice(0, i), entryPath: s.slice(i + 1) }
 }
 
 /** findEntry(snapshot, 'collection/entrypath') -> { collection, path, sha, size }（path 是合集内相对路径）。 */
@@ -418,6 +427,8 @@ class Client {
     this._closed = false
     this._abortErr = null
     this._abortHook = null
+    this._resumeStore = undefined
+    this._inviteKeyPromise = null
   }
 
   get node() {
@@ -624,15 +635,15 @@ class Client {
    * entry.sha/size 未变，再构造新 reader 从断点继续。saveStream 本身看不到断线，
    * 因此 FSA 的 writable 不会被 abort，增量 Sha256 也自然保持。
    */
-  _resumableBody(e, mode, initialBody, manifest, saveOpts, meta, via, onP) {
+  _resumableBody(e, mode, initialBody, manifest, saveOpts, meta, via, onP, start = {}) {
     const chunkOpts = this._chunkOpts()
     const reconnectEnabled = saveOpts.reconnect !== false && this._opts.reconnect !== false
     const rawMax = Number(saveOpts.reconnectAttempts ?? this._opts.reconnectAttempts)
     const maxReconnects = Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 3
     let chunkReader = mode === 'chunk' ? initialBody : null
     let blobBody = mode === 'blob' ? initialBody : null
-    let nextIdx = 0
-    let bytesRead = 0
+    let nextIdx = mode === 'chunk' && initialBody && Number.isSafeInteger(initialBody.idx) ? initialBody.idx : 0
+    let bytesRead = mode === 'blob' ? Math.max(0, Math.floor(Number(start.offset) || 0)) : 0
     let reconnectsUsed = 0
     let closed = false
     const resumeOffset = () => {
@@ -729,9 +740,314 @@ class Client {
     return reader
   }
 
-  /** save(path, {name?, onProgress?}) -> Promise<{bytes, shaOk:true}>；sha/size 不符 reject ERR_SHA_MISMATCH。 */
+  async _getResumeStore() {
+    if (this._resumeStore === undefined) {
+      const candidate = createResumeStore(this._opts.env)
+      let ok = false
+      if (candidate) {
+        try {
+          ok = typeof candidate.available === 'function' ? await candidate.available() : true
+        } catch {
+          ok = false
+        }
+      }
+      if (ok) {
+        this._resumeStore = candidate
+      } else {
+        this._resumeStore = null
+        if (candidate && typeof candidate.close === 'function') {
+          try {
+            candidate.close()
+          } catch {}
+        }
+      }
+    }
+    return this._resumeStore
+  }
+
+  async _inviteKey() {
+    if (!this._inviteKeyPromise) {
+      const inv = this.invite || {}
+      const raw = `p2pdrive-resume-v1|${inv.nodeId || ''}|${inv.signal || ''}`
+      this._inviteKeyPromise = sha256Hex(new TextEncoder().encode(raw))
+    }
+    return this._inviteKeyPromise
+  }
+
+  async _taskId(inviteKey, collection, entryPath) {
+    const raw = `task|${inviteKey}|${collection}/${entryPath}`
+    return sha256Hex(new TextEncoder().encode(raw))
+  }
+
+  /** listPending() -> 当前 invite 下尚未导出/未完成的续传任务（按 updatedAt 倒序）。 */
+  async listPending() {
+    const store = await this._getResumeStore()
+    if (!store) return []
+    const inviteKey = await this._inviteKey()
+    const tasks = await store.listTasks(inviteKey)
+    return (Array.isArray(tasks) ? tasks : []).map((t) => ({ ...t }))
+  }
+
+  /** exportPending(path, {name?, onProgress?}) -> 把已校验完成的 OPFS 暂存文件导出到用户文件。 */
+  async exportPending(path, opts = {}) {
+    const store = await this._getResumeStore()
+    if (!store) throw new SdkError(ERR.UNSUPPORTED_SAVE, 'resumable download storage is unavailable')
+    const { collection, entryPath } = splitEntryPath(path)
+    const inviteKey = await this._inviteKey()
+    const id = await this._taskId(inviteKey, collection, entryPath)
+    const task = await store.getTask(id)
+    if (!task || task.inviteKey !== inviteKey) throw new SdkError(ERR.NOT_FOUND, `no pending download: "${path}"`)
+    if (task.state !== 'complete') throw new SdkError(ERR.PROTOCOL, `download is not complete: "${path}"`)
+    const meta = { path: `${task.collection}/${task.path}`, name: task.name, sha: task.sha, size: task.size }
+    const via = task.mode === 'chunk' ? { mode: 'chunk', chunkCount: Number(task.chunkCount) || 0, chunkSize: Number(task.chunkSize) || 0 } : { mode: task.mode || 'blob' }
+    const env = this._opts.env || defaultSaveEnv()
+    const res = await exportStaged({
+      store,
+      task,
+      env,
+      onProgress: (q) => {
+        const ev = { ...q, ...meta, ...via }
+        if (typeof opts.onProgress === 'function') {
+          try {
+            opts.onProgress(ev)
+          } catch {}
+        }
+        this._emit(ev)
+      },
+    })
+    const doneEv = { phase: 'done', ...meta, ...via, done: res.bytes, total: task.size, shaOk: true, exported: true }
+    if (typeof opts.onProgress === 'function') {
+      try {
+        opts.onProgress(doneEv)
+      } catch {}
+    }
+    this._emit(doneEv)
+    return res
+  }
+
+  /** deletePending(path) -> 删除该条目未完成/未导出的 OPFS 暂存文件与元数据。 */
+  async deletePending(path) {
+    const store = await this._getResumeStore()
+    if (!store) return false
+    const { collection, entryPath } = splitEntryPath(path)
+    const inviteKey = await this._inviteKey()
+    const id = await this._taskId(inviteKey, collection, entryPath)
+    const task = await store.getTask(id)
+    if (!task) return false
+    try {
+      await store.removePart(task.partName || `${id}.part`)
+    } catch {}
+    await store.deleteTask(id)
+    return true
+  }
+
+  async _saveStaged(e, opts, store) {
+    const fileName = opts.name || baseName(e.path)
+    const meta = { path: `${e.collection}/${e.path}`, name: fileName, sha: e.sha, size: e.size }
+    const onP = (q) => {
+      if (typeof opts.onProgress === 'function') {
+        try {
+          opts.onProgress(q)
+        } catch {}
+      }
+      this._emit(q)
+    }
+    const inviteKey = await this._inviteKey()
+    const id = await this._taskId(inviteKey, e.collection, e.path)
+    const partName = `${id}.part`
+    let task = null
+    try {
+      task = await store.getTask(id)
+    } catch {}
+    if (
+      task &&
+      (task.inviteKey !== inviteKey ||
+        task.collection !== e.collection ||
+        task.path !== e.path ||
+        task.sha !== e.sha ||
+        Number(task.size) !== e.size)
+    ) {
+      try {
+        await store.removePart(task.partName || partName)
+      } catch {}
+      try {
+        await store.deleteTask(task.id || id)
+      } catch {}
+      task = null
+    }
+    if (task && task.state === 'complete') {
+      const actual = await store.partSize(partName)
+      if (actual === e.size) {
+        const via = task.mode === 'chunk'
+          ? { mode: 'chunk', chunkCount: Number(task.chunkCount) || 0, chunkSize: Number(task.chunkSize) || 0 }
+          : { mode: task.mode || 'blob' }
+        onP({ phase: 'staged', ...meta, ...via, done: e.size, total: e.size, shaOk: true, complete: true, resumed: true })
+        return { bytes: e.size, shaOk: true, name: fileName, via: 'opfs', staged: true, complete: true, resumed: true }
+      }
+      try {
+        await store.removePart(partName)
+      } catch {}
+      try {
+        await store.deleteTask(id)
+      } catch {}
+      task = null
+    }
+    let startDone = 0
+    let reset = true
+    if (task && task.state === 'downloading') {
+      const rawDone = Number(task.done)
+      const want = Number.isSafeInteger(rawDone) && rawDone >= 0 && rawDone <= e.size ? rawDone : 0
+      const actual = await store.partSize(partName)
+      if (actual >= want && want > 0) {
+        startDone = want
+        reset = false
+        try {
+          await store.openPart(partName, startDone)
+        } catch {
+          startDone = 0
+          reset = true
+        }
+      } else if (want === 0) {
+        startDone = 0
+        reset = true
+      } else {
+        task = null
+      }
+    }
+    if (reset) {
+      startDone = 0
+      try {
+        await store.removePart(partName)
+      } catch {}
+      await store.openPart(partName, 0, { reset: true })
+    }
+
+    let mode = 'blob'
+    let manifest = null
+    let initialBody = null
+    const openBlobAt = async (off) => {
+      const { header, body } = await this.rpc.blobOpen(e.sha, { off, n: 0 })
+      if (!header || header.sha !== e.sha || header.size !== e.size || header.off !== off) {
+        try {
+          body.close()
+        } catch {}
+        throw new SdkError(ERR.PROTOCOL, 'blob.open resume header mismatch')
+      }
+      return body
+    }
+    if (startDone > 0) {
+      if (task && task.mode === 'chunk') {
+        try {
+          manifest = await this.rpc.fetchChunkManifest(e.sha)
+          if (
+            !manifest ||
+            (manifest.fileSha && manifest.fileSha !== e.sha) ||
+            manifest.size !== e.size ||
+            !Array.isArray(manifest.chunks) ||
+            manifest.chunks.length !== manifest.chunkCount ||
+            !(manifest.chunkSize > 0)
+          ) {
+            throw new SdkError(ERR.PROTOCOL, 'chunk manifest mismatch while resuming')
+          }
+          if (startDone % manifest.chunkSize !== 0) throw new SdkError(ERR.PROTOCOL, 'resume offset is not chunk aligned')
+          const startIndex = startDone / manifest.chunkSize
+          if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex > manifest.chunks.length) {
+            throw new SdkError(ERR.PROTOCOL, 'resume chunk index out of range')
+          }
+          if (startIndex < manifest.chunks.length) {
+            const ch = manifest.chunks[startIndex]
+            if (!ch || ch.i !== startIndex || ch.off !== startDone || !Number.isSafeInteger(ch.n) || ch.n < 0) {
+              throw new SdkError(ERR.PROTOCOL, 'resume chunk offset mismatch')
+            }
+          }
+          mode = 'chunk'
+          initialBody = new ChunkBodyReader(this.rpc, manifest, this._chunkOpts({ startIndex }))
+        } catch (err) {
+          if (!err || err.code !== ERR.UNSUPPORTED) throw err
+          initialBody = await openBlobAt(startDone)
+          mode = 'blob'
+          manifest = null
+        }
+      } else {
+        initialBody = await openBlobAt(startDone)
+        mode = 'blob'
+        manifest = null
+      }
+    } else {
+      const opened = await this._openBody(e, { off: 0 })
+      mode = opened.mode
+      manifest = opened.manifest
+      initialBody = opened.body
+    }
+    const via = mode === 'chunk'
+      ? { mode, chunkCount: manifest.chunkCount, chunkSize: manifest.chunkSize }
+      : { mode }
+    const baseTask = {
+      id,
+      inviteKey,
+      key: meta.path,
+      collection: e.collection,
+      path: e.path,
+      sha: e.sha,
+      size: e.size,
+      name: fileName,
+      partName,
+      mode,
+      chunkSize: manifest ? manifest.chunkSize : 0,
+      chunkCount: manifest ? manifest.chunkCount : 0,
+      done: startDone,
+      state: 'downloading',
+      updatedAt: Date.now(),
+    }
+    try {
+      await store.putTask(baseTask)
+    } catch (err) {
+      try {
+        initialBody.close()
+      } catch {}
+      throw err
+    }
+    onP({ phase: 'download', ...meta, ...via, done: startDone, total: e.size, resumed: startDone > 0 })
+    const resumable = this._resumableBody(e, mode, initialBody, manifest, opts, meta, via, onP, {
+      offset: mode === 'blob' ? startDone : 0,
+    })
+    try {
+      const complete = await stageToPart({
+        body: resumable,
+        total: e.size,
+        sha: e.sha,
+        store,
+        task: baseTask,
+        partName,
+        startDone,
+        onProgress: (q) => onP({ ...meta, ...via, ...q }),
+      })
+      onP({
+        phase: 'staged',
+        ...meta,
+        ...via,
+        done: complete.done,
+        total: e.size,
+        shaOk: true,
+        complete: true,
+        resumed: startDone > 0,
+      })
+      return { bytes: complete.done, shaOk: true, name: fileName, via: 'opfs', staged: true, complete: true, resumed: startDone > 0 }
+    } finally {
+      try {
+        resumable.close()
+      } catch {}
+    }
+  }
+
+  /** save(path, {name?, onProgress?, resume?}) -> Promise<{bytes, shaOk:true, ...}>；sha/size 不符 reject ERR_SHA_MISMATCH。
+   * opts.resume=true 且浏览器支持 OPFS+IndexedDB 时走 P1b 暂存续传，返回 staged:true，随后用 exportPending() 导出。 */
   async save(path, opts = {}) {
     const e = await this._resolve(path)
+    if (opts.resume === true) {
+      const store = await this._getResumeStore()
+      if (store) return await this._saveStaged(e, opts, store)
+    }
     const fileName = opts.name || baseName(e.path)
     const meta = { path: `${e.collection}/${e.path}`, name: fileName, sha: e.sha, size: e.size }
     const onP = (q) => {
@@ -786,6 +1102,13 @@ class Client {
     try {
       this.signaling.close()
     } catch {}
+    const resumeStore = this._resumeStore
+    this._resumeStore = null
+    if (resumeStore && typeof resumeStore.close === 'function') {
+      try {
+        resumeStore.close()
+      } catch {}
+    }
     this._emit({ phase: 'closed', nodeId: this.invite.nodeId })
   }
 }

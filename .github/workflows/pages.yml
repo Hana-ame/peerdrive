@@ -1,15 +1,15 @@
 name: Deploy web console to Pages
 
+# 网页控制台源码在 1214 的 web/console-pages/；本工作流构建单文件 index.html，
+# 与 .nojekyll 一起推到 gh-pages 分支（GitHub Pages source = gh-pages /）。
 on:
   push:
     branches:
-      - 1214-web-console
+      - "1214"
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: pages
@@ -18,11 +18,10 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -33,17 +32,19 @@ jobs:
           node web/console-pages/build.mjs
           git diff --exit-code -- web/console-pages/index.html
 
-      - name: Stage static site
+      - name: Publish static site to gh-pages
         run: |
-          mkdir -p _site
-          cp web/console-pages/index.html _site/index.html
-          touch _site/.nojekyll
-
-      - uses: actions/configure-pages@v5
-
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
-
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          set -euo pipefail
+          git fetch origin gh-pages
+          rm -rf /tmp/gh-pages-worktree
+          git worktree add --detach /tmp/gh-pages-worktree FETCH_HEAD
+          cp web/console-pages/index.html /tmp/gh-pages-worktree/index.html
+          touch /tmp/gh-pages-worktree/.nojekyll
+          cd /tmp/gh-pages-worktree
+          git add index.html .nojekyll
+          if git diff --cached --quiet; then
+            echo "gh-pages already up to date"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "chore: update gh-pages web console"
+          git push origin HEAD:gh-pages

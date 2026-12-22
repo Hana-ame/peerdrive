@@ -49,6 +49,80 @@ function makeFileEnv() {
   return { env, files }
 }
 
+function makeMemoryResumeStore() {
+  const tasks = new Map()
+  const parts = new Map()
+  return {
+    tasks,
+    parts,
+    async available() { return true },
+    async getTask(id) {
+      const t = tasks.get(id)
+      return t ? { ...t } : null
+    },
+    async putTask(task) { tasks.set(task.id, { ...task }) },
+    async deleteTask(id) { tasks.delete(id) },
+    async listTasks(inviteKey) {
+      return Array.from(tasks.values())
+        .filter((t) => !inviteKey || t.inviteKey === inviteKey)
+        .map((t) => ({ ...t }))
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    },
+    async partSize(name) {
+      const p = parts.get(name)
+      return p ? p.length : -1
+    },
+    async openPart(name, done, opts = {}) {
+      const want = Number(done) || 0
+      let p = parts.get(name) || new Uint8Array(0)
+      if (opts.reset) {
+        parts.set(name, new Uint8Array(0))
+        return
+      }
+      if (p.length < want) throw new Error('part missing')
+      if (p.length > want) {
+        p = p.slice(0, want)
+        parts.set(name, p)
+      } else if (!parts.has(name)) {
+        parts.set(name, p)
+      }
+    },
+    async writePart(name, at, bytes) {
+      const old = parts.get(name) || new Uint8Array(0)
+      const end = at + bytes.length
+      let next = old
+      if (end > old.length) {
+        next = new Uint8Array(end)
+        next.set(old)
+      }
+      next.set(bytes, at)
+      parts.set(name, next)
+    },
+    async closePart() {},
+    async removePart(name) { parts.delete(name) },
+    async getFile(name) {
+      const p = parts.get(name)
+      if (!p) throw new Error('NotFoundError')
+      const data = p.slice()
+      return {
+        size: data.length,
+        slice: (a, b) => ({
+          async arrayBuffer() {
+            const out = data.slice(a, b)
+            return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength)
+          },
+        }),
+      }
+    },
+    async sha256Part(name) {
+      const p = parts.get(name)
+      if (!p) throw new Error('NotFoundError')
+      return createHash('sha256').update(p).digest('hex')
+    },
+    close() {},
+  }
+}
+
 function makeHarness(opts = {}) {
   const log = { wsUrls: [], offers: [], heartbeat: 0 }
   const requests = []
@@ -670,6 +744,191 @@ describe('client/connect 全链路（伪服务端）', () => {
     const got = await readAll(await client.open('col/dir/a.bin'))
     assert.deepEqual(got, CONTENT)
     assert.ok(h.requests.some((r) => r.m === 'blob.open'))
+    client.close()
+  })
+})
+
+describe('client/resume（P1b 刷新后续传）', () => {
+  const connectOpts = (h, env) => ({
+    WebSocket: h.WebSocketImpl,
+    RTCPeerConnection: h.RTCPeerConnectionImpl,
+    env,
+    chunkRetryBaseMs: 0,
+    reconnectBaseMs: 0,
+  })
+
+  it('未完成任务刷新后续传：只拉未完成块，staged 完成后导出并清理暂存', async () => {
+    const store = makeMemoryResumeStore()
+    const { env: fileEnv, files } = makeFileEnv()
+    const env = { ...fileEnv, resumeStore: store }
+    let failOnce = true
+    let h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m === 'x.chunk.open' && req.p.idx === 1 && failOnce) {
+          failOnce = false
+          ctx.respond(encodeMsg({ ok: false, code: 'INTERNAL', msg: 'interrupted' }))
+          return true
+        }
+        return false
+      },
+    })
+    let client = await connect(URI, connectOpts(h, env))
+    await assert.rejects(() => client.save('col/dir/a.bin', { name: 'resume.bin', resume: true }), (e) => e.code === 'INTERNAL')
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 0).length, 1)
+    let pending = await client.listPending()
+    assert.equal(pending.length, 1)
+    assert.equal(pending[0].state, 'downloading')
+    assert.equal(pending[0].done, CHUNK_SIZE)
+    assert.equal(pending[0].mode, 'chunk')
+    assert.equal(files.length, 0, '暂存阶段不应提前写用户文件')
+    client.close()
+
+    // 模拟刷新/重开页面：新 Client、同一 OPFS/IndexedDB store
+    h = makeHarness({ chunkCaps: true })
+    client = await connect(URI, connectOpts(h, env))
+    pending = await client.listPending()
+    assert.equal(pending.length, 1)
+    assert.equal(pending[0].state, 'downloading')
+    assert.equal(pending[0].done, CHUNK_SIZE)
+    const progress = []
+    const res = await client.save('col/dir/a.bin', {
+      name: 'resume.bin',
+      resume: true,
+      onProgress: (p) => progress.push(p),
+    })
+    assert.equal(res.staged, true)
+    assert.equal(res.complete, true)
+    assert.equal(res.bytes, CONTENT.length)
+    assert.equal(res.shaOk, true)
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 0).length, 0, '不应重复拉已完成块')
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 1).length, 1)
+    assert.ok(progress.some((p) => p.phase === 'staged' && p.complete === true))
+    pending = await client.listPending()
+    assert.equal(pending[0].state, 'complete')
+
+    const exported = await client.exportPending('col/dir/a.bin', { name: 'resume.bin' })
+    assert.equal(exported.bytes, CONTENT.length)
+    assert.equal(exported.via, 'fsa')
+    assert.equal(files.length, 1)
+    assert.equal(files[0].closed, true)
+    assert.equal(files[0].aborted, false)
+    assert.deepEqual(cat(...files[0].chunks), CONTENT)
+    assert.equal((await client.listPending()).length, 0, '导出成功后应清理暂存')
+    client.close()
+  })
+
+  it('已校验完成任务刷新后直接保存文件，不重新拉块；blob 模式也支持暂存', async () => {
+    const store = makeMemoryResumeStore()
+    const { env: fileEnv, files } = makeFileEnv()
+    const env = { ...fileEnv, resumeStore: store }
+    let h = makeHarness({ chunkCaps: true })
+    let client = await connect(URI, connectOpts(h, env))
+    const first = await client.save('col/dir/a.bin', { name: 'done.bin', resume: true })
+    assert.equal(first.staged, true)
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open').length, CHUNKS.length)
+    client.close()
+
+    h = makeHarness({ chunkCaps: true })
+    client = await connect(URI, connectOpts(h, env))
+    const pending = await client.listPending()
+    assert.equal(pending.length, 1)
+    assert.equal(pending[0].state, 'complete')
+    const again = await client.save('col/dir/a.bin', { name: 'done.bin', resume: true })
+    assert.equal(again.complete, true)
+    assert.equal(again.resumed, true)
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open').length, 0, '完成任务刷新后应直接导出')
+    const exported = await client.exportPending('col/dir/a.bin', { name: 'done.bin' })
+    assert.equal(exported.bytes, CONTENT.length)
+    assert.deepEqual(cat(...files[0].chunks), CONTENT)
+    assert.equal((await client.listPending()).length, 0)
+    client.close()
+
+    const store2 = makeMemoryResumeStore()
+    const { env: fileEnv2, files: files2 } = makeFileEnv()
+    const env2 = { ...fileEnv2, resumeStore: store2 }
+    const h2 = makeHarness({ chunkCaps: false })
+    const c2 = await connect(URI, connectOpts(h2, env2))
+    const stagedBlob = await c2.save('col/dir/a.bin', { name: 'blob.bin', resume: true })
+    assert.equal(stagedBlob.staged, true)
+    assert.equal(stagedBlob.complete, true)
+    const pendingBlob = await c2.listPending()
+    assert.equal(pendingBlob[0].mode, 'blob')
+    await c2.exportPending('col/dir/a.bin', { name: 'blob.bin' })
+    assert.deepEqual(cat(...files2[0].chunks), CONTENT)
+    assert.equal((await c2.listPending()).length, 0)
+    c2.close()
+  })
+
+  it('条目 sha 变化时清掉旧暂存并从 0 重新开始', async () => {
+    const store = makeMemoryResumeStore()
+    const { env: fileEnv } = makeFileEnv()
+    const env = { ...fileEnv, resumeStore: store }
+    let failOnce = true
+    let h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m === 'x.chunk.open' && req.p.idx === 1 && failOnce) {
+          failOnce = false
+          ctx.respond(encodeMsg({ ok: false, code: 'INTERNAL', msg: 'stop' }))
+          return true
+        }
+        return false
+      },
+    })
+    let client = await connect(URI, connectOpts(h, env))
+    await assert.rejects(() => client.save('col/dir/a.bin', { resume: true }), (e) => e.code === 'INTERNAL')
+    const oldTask = Array.from(store.tasks.values())[0]
+    assert.equal(oldTask.done, CHUNK_SIZE)
+    const oldPartName = oldTask.partName
+    assert.equal(store.parts.get(oldPartName).length, CHUNK_SIZE)
+    client.close()
+
+    const newSha = 'b'.repeat(64)
+    h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m === 'share.get') {
+          ctx.respond(
+            encodeMsg({
+              ok: true,
+              snapshot: {
+                version: 'v2',
+                collections: [{ name: 'col', entries: [{ path: 'dir/a.bin', sha: newSha, size: CONTENT.length }] }],
+              },
+            }),
+          )
+          return true
+        }
+        if (req.m === 'x.chunk.open') {
+          ctx.respond(encodeMsg({ ok: false, code: 'INTERNAL', msg: 'stop2' }))
+          return true
+        }
+        return false
+      },
+    })
+    client = await connect(URI, connectOpts(h, env))
+    await assert.rejects(() => client.save('col/dir/a.bin', { resume: true }), (e) => e.code === 'INTERNAL')
+    const pending = await client.listPending()
+    assert.equal(pending.length, 1)
+    assert.equal(pending[0].sha, newSha)
+    assert.equal(pending[0].done, 0)
+    assert.equal(store.parts.get(oldPartName).length, 0, '旧暂存字节应已清空')
+    client.close()
+  })
+
+  it('deletePending 删除暂存任务和 .part', async () => {
+    const store = makeMemoryResumeStore()
+    const { env: fileEnv } = makeFileEnv()
+    const env = { ...fileEnv, resumeStore: store }
+    const h = makeHarness({ chunkCaps: true })
+    const client = await connect(URI, connectOpts(h, env))
+    await client.save('col/dir/a.bin', { name: 'del.bin', resume: true })
+    const pending = await client.listPending()
+    assert.equal(pending.length, 1)
+    assert.equal(await client.deletePending('col/dir/a.bin'), true)
+    assert.equal((await client.listPending()).length, 0)
+    assert.equal(store.parts.size, 0)
     client.close()
   })
 })
