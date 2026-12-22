@@ -31,12 +31,17 @@ NodeInfo       { "nodeId": "<32hex>", "proto": "quic", "caps": [] }
 
 ```sql
 CREATE TABLE IF NOT EXISTS blob (
-  sha      TEXT PRIMARY KEY,   -- 64hex
-  size     INTEGER NOT NULL,
-  name     TEXT NOT NULL DEFAULT '',
-  added_at INTEGER NOT NULL    -- unix 秒
+  sha       TEXT PRIMARY KEY,   -- 64hex
+  size      INTEGER NOT NULL,
+  name      TEXT NOT NULL DEFAULT '',
+  added_at  INTEGER NOT NULL,   -- unix 秒
+  ext_path  TEXT NOT NULL DEFAULT '',  -- 非空：外部引用绝对路径（仅 PutRef/ingest --ref 登记）
+  ext_mtime INTEGER NOT NULL DEFAULT 0 -- 登记时 ModTime().UnixNano()
 );
 ```
+
+- 外部引用（`ext_path` 非空）不复制进 `blobs/`；只有 `PutRef`/`ingest --ref` 写入 DB 的文件可访问，未登记、文件缺失或 size/mtime 变化一律 `NOT_FOUND`。
+- 尚无正式部署，schema 直接为最新列，不做旧库迁移。
 
 ## 3. 共享快照
 

@@ -63,6 +63,7 @@ scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
 
 - 10 个模块的代码与单元测试已合流入 `1214`；`go`（deps / gofmt / build / vet / test / check-deps）、`web`（80 个 node 测试）、`e2e` 三个 CI job 在合流提交上全绿。
 - `cmd/p2pdrive` 已接线：`serve` 组装 identity/blob/library/transfer/net/rpc/api 并启动本地管理面与 P2P accept 循环；`id / ingest / share / token` 本地可用；`ls / pull` 走真实 invite → net.Dial → rpc；浏览器 classic 与 native 的 DataChannel 握手已对齐（label `ctl` + JSON init）。
+- `blob` 支持外部引用：`p2pdrive ingest <file> --collection NAME [--path PATH] --ref` 零拷贝登记外部文件（只记绝对路径 + size/mtime，不复制进 `blobs/`）；只有写入 `blob.db` 的外部引用可读，源文件缺失、被修改或未登记一律 `NOT_FOUND`（404）；普通 `ingest` 行为不变，CAS 优先。
 - 仍处于 **MVP-0 预览**：`scripts/e2e.sh` 三条黄金（List / Pull / BrowserSave）仍为 `PENDING` 骨架，实网 NAT/TURN 端到端联调与性能冒烟未跑。详见 `STATUS.md` 与 `CHANGELOG.md`。
 - 开发期约束：本地不 `go build` / `go test` / `go vet` / `node --test`，全部编译、测试、静态检查走 GitHub Actions（`.github/workflows/ci.yml`）。
 

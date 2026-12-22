@@ -22,6 +22,8 @@ func TestRunExitCodes(t *testing.T) {
 		{"unknown flag", []string{"id", "--nope"}, exitUsage},
 		{"ingest missing collection", []string{"ingest", "file.bin"}, exitUsage},
 		{"ingest flag after positional", []string{"ingest", filepath.Join(tmp, "missing.bin"), "--collection", "colA", "--storage", filepath.Join(tmp, "ing")}, exitError},
+		{"ingest ref missing file", []string{"ingest", filepath.Join(tmp, "missing-ref.bin"), "--collection", "colA", "--ref", "--storage", filepath.Join(tmp, "ing")}, exitError},
+		{"ingest bad collection", []string{"ingest", filepath.Join(tmp, "missing.bin"), "--collection", "bad/name", "--storage", filepath.Join(tmp, "ing")}, exitUsage},
 		{"share bad sub", []string{"share", "nope"}, exitUsage},
 		{"share set no root", []string{"share", "set"}, exitUsage},
 		{"share show", []string{"share", "show", "--storage", filepath.Join(tmp, "share")}, exitOK},
@@ -55,6 +57,13 @@ func TestCoreCommands(t *testing.T) {
 	}
 	if got := run([]string{"ingest", src, "--storage", storage, "--collection", "colA", "--path", "dir/a.txt"}); got != exitOK {
 		t.Fatalf("ingest exit=%d, want %d", got, exitOK)
+	}
+	refSrc := filepath.Join(tmp, "ref.bin")
+	if err := os.WriteFile(refSrc, []byte("referenced bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run([]string{"ingest", refSrc, "--collection", "colA", "--path", "ref/ref.bin", "--ref", "--storage", storage}); got != exitOK {
+		t.Fatalf("ingest --ref exit=%d, want %d", got, exitOK)
 	}
 	if got := run([]string{"share", "set", "--storage", storage, "colA"}); got != exitOK {
 		t.Fatalf("share set exit=%d, want %d", got, exitOK)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Hana-ame/peerdrive/blob"
 	"github.com/Hana-ame/peerdrive/core"
@@ -329,5 +330,261 @@ func TestReopenPersistsIndex(t *testing.T) {
 	}
 	if info.Name != "keep.txt" || info.Size != int64(len(data)) || info.AddedAt == 0 {
 		t.Fatalf("Stat after reopen = %+v", info)
+	}
+}
+
+func assertBlobGone(t *testing.T, s *blob.Store, sha core.Hash) {
+	t.Helper()
+	if s.Has(sha) {
+		t.Fatalf("Has(%s) = true, want false", sha)
+	}
+	if _, err := s.Stat(sha); core.CodeOf(err) != core.ErrNotFound {
+		t.Fatalf("Stat(%s) err = %v, want NOT_FOUND", sha, err)
+	}
+	rc, err := s.Open(sha, 0, 0)
+	if rc != nil {
+		_ = rc.Close()
+	}
+	if core.CodeOf(err) != core.ErrNotFound {
+		t.Fatalf("Open(%s) err = %v, want NOT_FOUND", sha, err)
+	}
+}
+
+func TestUnregisteredExternalFileNotAccessible(t *testing.T) {
+	s, _ := openTestStore(t)
+	p := filepath.Join(t.TempDir(), "secret.bin")
+	data := []byte("only readable after PutRef")
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertBlobGone(t, s, hashOf(data))
+}
+
+func TestPutRefZeroCopyAndRange(t *testing.T) {
+	s, root := openTestStore(t)
+	p := filepath.Join(t.TempDir(), "movie.bin")
+	data := pattern(4096, 11)
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sha, n, err := s.PutRef(p, "movie.bin")
+	if err != nil {
+		t.Fatalf("PutRef: %v", err)
+	}
+	if sha != hashOf(data) || n != int64(len(data)) {
+		t.Fatalf("PutRef = (%s,%d), want (%s,%d)", sha, n, hashOf(data), len(data))
+	}
+	if got := countFiles(t, filepath.Join(root, "blobs")); got != 0 {
+		t.Fatalf("blobs files = %d, want 0 (zero-copy ref)", got)
+	}
+	if des, err := os.ReadDir(filepath.Join(root, "tmp")); err != nil || len(des) != 0 {
+		t.Fatalf("tmp after PutRef = %v (err %v), want empty", des, err)
+	}
+	wantPath, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.Stat(sha)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if info.Sha != sha || info.Size != n || info.Name != "movie.bin" || info.ExtPath != wantPath || info.AddedAt == 0 {
+		t.Fatalf("Stat ref = %+v, want ExtPath %q", info, wantPath)
+	}
+	if !s.Has(sha) {
+		t.Fatal("Has(ref) = false")
+	}
+	rc, err := s.Open(sha, 0, 0)
+	if err != nil {
+		t.Fatalf("Open full: %v", err)
+	}
+	got, rerr := io.ReadAll(rc)
+	cerr := rc.Close()
+	if rerr != nil || cerr != nil || !bytes.Equal(got, data) {
+		t.Fatalf("full read mismatch: len=%d rerr=%v cerr=%v", len(got), rerr, cerr)
+	}
+	rc, err = s.Open(sha, 100, 50)
+	if err != nil {
+		t.Fatalf("Open range: %v", err)
+	}
+	got, _ = io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(got, data[100:150]) {
+		t.Fatal("range read mismatch")
+	}
+	rc, err = s.Open(sha, int64(len(data)-10), 0)
+	if err != nil {
+		t.Fatalf("Open tail: %v", err)
+	}
+	got, _ = io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(got, data[len(data)-10:]) {
+		t.Fatal("tail read mismatch")
+	}
+	if rc, err := s.Open(sha, int64(len(data))+1, 0); core.CodeOf(err) != core.ErrRange {
+		if rc != nil {
+			_ = rc.Close()
+		}
+		t.Fatalf("Open out of range err = %v, want RANGE", err)
+	}
+}
+
+func TestPutRefRejectsChangedOrMissingSource(t *testing.T) {
+	s, _ := openTestStore(t)
+	dir := t.TempDir()
+	baseTime := time.Unix(1700000000, 0)
+
+	mtimePath := filepath.Join(dir, "mtime.bin")
+	data := []byte("hello world")
+	if err := os.WriteFile(mtimePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(mtimePath, baseTime, baseTime); err != nil {
+		t.Fatal(err)
+	}
+	sha, _, err := s.PutRef(mtimePath, "mtime.bin")
+	if err != nil {
+		t.Fatalf("PutRef mtime: %v", err)
+	}
+	if err := os.WriteFile(mtimePath, []byte("HELLO WORLD"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(mtimePath, baseTime.Add(10*time.Second), baseTime.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	assertBlobGone(t, s, sha)
+
+	sizePath := filepath.Join(dir, "size.bin")
+	if err := os.WriteFile(sizePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sizePath, baseTime, baseTime); err != nil {
+		t.Fatal(err)
+	}
+	shaSize, _, err := s.PutRef(sizePath, "size.bin")
+	if err != nil {
+		t.Fatalf("PutRef size: %v", err)
+	}
+	if err := os.WriteFile(sizePath, append(append([]byte{}, data...), 'x'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sizePath, baseTime, baseTime); err != nil {
+		t.Fatal(err)
+	}
+	assertBlobGone(t, s, shaSize)
+
+	removePath := filepath.Join(dir, "remove.bin")
+	if err := os.WriteFile(removePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shaRemove, _, err := s.PutRef(removePath, "remove.bin")
+	if err != nil {
+		t.Fatalf("PutRef remove: %v", err)
+	}
+	if err := os.Remove(removePath); err != nil {
+		t.Fatal(err)
+	}
+	assertBlobGone(t, s, shaRemove)
+}
+
+func TestPutRefCASPrecedenceAndDedupe(t *testing.T) {
+	s, _ := openTestStore(t)
+	dir := t.TempDir()
+
+	// PutRef then Put same bytes: CAS wins, ext path cleared, deleting source still works.
+	dataA := []byte("cas wins")
+	pA := filepath.Join(dir, "a.bin")
+	if err := os.WriteFile(pA, dataA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shaA, _, err := s.PutRef(pA, "a.bin")
+	if err != nil {
+		t.Fatalf("PutRef A: %v", err)
+	}
+	if _, _, err := s.Put(bytes.NewReader(dataA)); err != nil {
+		t.Fatalf("Put A: %v", err)
+	}
+	infoA, err := s.Stat(shaA)
+	if err != nil {
+		t.Fatalf("Stat A: %v", err)
+	}
+	if infoA.ExtPath != "" {
+		t.Fatalf("Stat A ExtPath = %q, want empty after CAS Put", infoA.ExtPath)
+	}
+	if err := os.Remove(pA); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Has(shaA) {
+		t.Fatal("Has A = false after CAS Put")
+	}
+
+	// Put then PutRef same bytes: CAS record is preserved; deleting source still works.
+	dataB := []byte("cas already exists")
+	pB := filepath.Join(dir, "b.bin")
+	if err := os.WriteFile(pB, dataB, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shaB, _, err := s.Put(bytes.NewReader(dataB))
+	if err != nil {
+		t.Fatalf("Put B: %v", err)
+	}
+	refShaB, _, err := s.PutRef(pB, "b.bin")
+	if err != nil {
+		t.Fatalf("PutRef B: %v", err)
+	}
+	if refShaB != shaB {
+		t.Fatalf("PutRef B sha = %s, want %s", refShaB, shaB)
+	}
+	if err := os.Remove(pB); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Has(shaB) {
+		t.Fatal("Has B = false after CAS Put + external PutRef")
+	}
+	infoB, err := s.Stat(shaB)
+	if err != nil {
+		t.Fatalf("Stat B: %v", err)
+	}
+	if infoB.ExtPath != "" {
+		t.Fatalf("Stat B ExtPath = %q, want empty (CAS priority)", infoB.ExtPath)
+	}
+
+	// Two external paths with same content: last PutRef wins; removing it hides the blob.
+	dataC := []byte("same ref content")
+	pC1 := filepath.Join(dir, "c1.bin")
+	pC2 := filepath.Join(dir, "c2.bin")
+	if err := os.WriteFile(pC1, dataC, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pC2, dataC, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shaC1, _, err := s.PutRef(pC1, "c1.bin")
+	if err != nil {
+		t.Fatalf("PutRef C1: %v", err)
+	}
+	shaC2, _, err := s.PutRef(pC2, "c2.bin")
+	if err != nil {
+		t.Fatalf("PutRef C2: %v", err)
+	}
+	if shaC1 != shaC2 {
+		t.Fatalf("same-content refs: %s vs %s", shaC1, shaC2)
+	}
+	if err := os.Remove(pC1); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Has(shaC1) {
+		t.Fatal("Has C = false after removing old ref path")
+	}
+	if err := os.Remove(pC2); err != nil {
+		t.Fatal(err)
+	}
+	assertBlobGone(t, s, shaC1)
+}
+
+func TestPutRefRejectsDirectory(t *testing.T) {
+	s, _ := openTestStore(t)
+	if _, _, err := s.PutRef(t.TempDir(), "dir"); core.CodeOf(err) != core.ErrBadRequest {
+		t.Fatalf("PutRef(dir) err = %v, want BAD_REQUEST", err)
 	}
 }

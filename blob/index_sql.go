@@ -64,7 +64,8 @@ func splitSQL(script string) []string {
 
 func (x *sqlIndex) put(sha string, size int64, name string, addedAt int64) error {
 	_, err := x.db.Exec(
-		`INSERT INTO blob(sha, size, name, added_at) VALUES(?, ?, ?, ?) ON CONFLICT(sha) DO NOTHING`,
+		`INSERT INTO blob(sha, size, name, added_at, ext_path, ext_mtime) VALUES(?, ?, ?, ?, '', 0)
+		 ON CONFLICT(sha) DO UPDATE SET ext_path = '', ext_mtime = 0, size = excluded.size`,
 		sha, size, name, addedAt,
 	)
 	if err != nil {
@@ -73,10 +74,23 @@ func (x *sqlIndex) put(sha string, size int64, name string, addedAt int64) error
 	return nil
 }
 
+func (x *sqlIndex) putRef(sha string, size int64, name string, addedAt int64, extPath string, extMtime int64) error {
+	_, err := x.db.Exec(
+		`INSERT INTO blob(sha, size, name, added_at, ext_path, ext_mtime) VALUES(?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(sha) DO UPDATE SET size = excluded.size, ext_path = excluded.ext_path, ext_mtime = excluded.ext_mtime
+		 WHERE blob.ext_path <> ''`,
+		sha, size, name, addedAt, extPath, extMtime,
+	)
+	if err != nil {
+		return core.E(core.ErrInternal, "blob: index ref insert: %v", err)
+	}
+	return nil
+}
+
 func (x *sqlIndex) get(sha string) (record, bool, error) {
 	var r record
-	err := x.db.QueryRow(`SELECT size, name, added_at FROM blob WHERE sha = ?`, sha).
-		Scan(&r.Size, &r.Name, &r.AddedAt)
+	err := x.db.QueryRow(`SELECT size, name, added_at, ext_path, ext_mtime FROM blob WHERE sha = ?`, sha).
+		Scan(&r.Size, &r.Name, &r.AddedAt, &r.ExtPath, &r.ExtMtime)
 	if errors.Is(err, sql.ErrNoRows) {
 		return record{}, false, nil
 	}

@@ -185,8 +185,8 @@ func ReadMsg(r io.Reader, v any) error
 
 ```
 blob/
-  store.go     Open / Put / Open / Stat / Has / Close
-  schema.sql   CREATE TABLE blob(...)
+  store.go     Open / Put / PutRef / Open / Stat / Has / Close
+  schema.sql   CREATE TABLE blob(...) 含 ext_path / ext_mtime
 ```
 
 ### API
@@ -199,6 +199,7 @@ type Info struct {
 	Size    int64
 	Name    string // 仅显示用，可空
 	AddedAt int64  // unix 秒
+	ExtPath string `json:"-"` // 非空：外部引用绝对路径
 }
 
 type Store struct{ /* root, db */ }
@@ -208,6 +209,7 @@ func (s *Store) Close() error
 
 func (s *Store) Put(r io.Reader) (core.Hash, int64, error)
 func (s *Store) PutNamed(r io.Reader, name string) (core.Hash, int64, error)
+func (s *Store) PutRef(filePath, name string) (core.Hash, int64, error)
 func (s *Store) Open(sha core.Hash, off, n int64) (io.ReadCloser, error)
 func (s *Store) Stat(sha core.Hash) (Info, error)
 func (s *Store) Has(sha core.Hash) bool
@@ -221,10 +223,12 @@ func (s *Store) Has(sha core.Hash) bool
 PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS blob(
-  sha      TEXT PRIMARY KEY,
-  size     INTEGER NOT NULL,
-  name     TEXT    NOT NULL DEFAULT '',
-  added_at INTEGER NOT NULL
+  sha       TEXT PRIMARY KEY,
+  size      INTEGER NOT NULL,
+  name      TEXT    NOT NULL DEFAULT '',
+  added_at  INTEGER NOT NULL,
+  ext_path  TEXT    NOT NULL DEFAULT '',
+  ext_mtime INTEGER NOT NULL DEFAULT 0
 );
 ```
 
@@ -232,21 +236,28 @@ CREATE TABLE IF NOT EXISTS blob(
 1. `tmp := create(tmp/<rand>.part)`；`h := sha256.New()`；`mw := io.MultiWriter(tmp, h)`；1 MiB 缓冲 `io.CopyBuffer`。
 2. `tmp.Sync()` → `Close()` → `final := blobs/<sha[:2]>/<sha>`。
 3. 若 `final` 已存在（去重）→ 删掉 tmp，`size` 用 `os.Stat(final).Size()`，返回；否则 `os.MkdirAll(dir)` → `os.Rename(tmp, final)`。
-4. `INSERT INTO blob(sha,size,name,added_at) VALUES(?,?,?,?) ON CONFLICT(sha) DO NOTHING`（`name` 已存在则保留旧值）。
+4. `INSERT ... ON CONFLICT(sha) DO UPDATE SET ext_path='', ext_mtime=0, size=excluded.size`（保留旧 `name`/`added_at`，CAS 优先）。
 5. 任一步失败：`os.Remove(tmp)`，返回 `core.E(...)`。
+
+**PutRef 流程（外部引用，零拷贝）**：
+1. `filepath.Abs` + `filepath.EvalSymlinks` 得规范绝对路径；打开后确认普通文件。
+2. 同一 fd 上流式 sha256（1 MiB 缓冲），哈希前后核对 size/mtime，并确认路径仍指向同一文件。
+3. `INSERT ... ON CONFLICT(sha) DO UPDATE ... WHERE blob.ext_path <> ''`：已有 CAS 不覆盖，已有外部引用更新 ext_path/ext_mtime（同 sha 多路径最后一次生效）。
+4. `Open/Stat/Has` 统一先查 CAS，缺失时才回退 DB 的 `ext_path`；打开后校验 fd 的 size/mtime 与登记值，未登记或变更 → `NOT_FOUND`（HTTP 404）。
 
 **Open(sha, off, n)**：
 1. `core.ValidHash(sha)` 不合法 → `core.ErrBadRequest`（**先验证再拼路径**，这是路径穿越的第一道闸）。
-2. `st := os.Stat(path)`；`size := st.Size()`。
-3. `off < 0 || off > size` → `core.ErrRange`；`n <= 0` → `n = size - off`；`off+n > size` → clamp `n = size - off`。
-4. `f.Seek(off, 0)` → 返回 `&rangeReader{f: f, r: io.LimitReader(f, n)}`（`Close` 关文件）。
-5. `Stat` 查 DB 行（无行但有文件也返回，`AddedAt=0` 兜底）；`Has` 只 `os.Stat`。
+2. `resolvePath`：CAS 存在则用 CAS；否则只允许 DB 中登记且绝对路径的 `ext_path`。
+3. `openResolved` 打开并用 `f.Stat()` 校验普通文件；外部引用还需 size/mtime 与记录一致。
+4. `off < 0 || off > size` → `core.ErrRange`；`n <= 0` → `n = size - off`；`off+n > size` → clamp `n = size - off`。
+5. `f.Seek(off, 0)` → 返回 `&rangeReader{f: f, r: io.LimitReader(f, n)}`（`Close` 关文件）。
+6. `Stat` 查 DB 行（CAS 无行但有文件仍返回，`AddedAt=0` 兜底）；`Has` 走同一解析与校验逻辑。
 
-**并发**：`Put` 可并发；同内容并发 Put 都成功（rename 覆盖幂等 + INSERT OR IGNORE）。**v1 不做 Delete / GC**。
+**并发**：`Put` 可并发；同内容并发 Put 都成功（rename 覆盖幂等 + UPSERT）。**v1 不做 Delete / GC**。尚无正式部署，schema 直接最新列，不做旧库迁移。
 
 ### 测试
 
-roundtrip（100 B / 1 MiB / 10 MiB）；去重；range 矩阵（off=0/中间/末尾/越界；n=0/-1/超长）；非法 sha 无法触达磁盘；并发 Put 同内容。
+roundtrip（100 B / 1 MiB / 10 MiB）；去重；range 矩阵（off=0/中间/末尾/越界；n=0/-1/超长）；非法 sha 无法触达磁盘；并发 Put 同内容；外部引用零拷贝/range/未登记不可访问/源文件修改或删除 404/CAS 优先。
 
 ---
 
@@ -856,7 +867,7 @@ p2pdrive serve  [--storage DIR] [--api 127.0.0.1:7460] [--signal URL] [--proto q
                 [--bandwidth N] [--listen :0] [--max-peers 16] [--secret S] [--admin-token T]
                 [--stun host:port,...]
 p2pdrive id     [--storage DIR]                             # 打印 nodeID + invite
-p2pdrive ingest <file> --storage DIR --collection NAME --path PATH
+p2pdrive ingest <file> --storage DIR --collection NAME [--path PATH] [--ref]  # --ref 外部引用零拷贝
 p2pdrive share  set|show --storage DIR [roots...]           # 例：p2pdrive share set colA dir/x
 p2pdrive token  --storage DIR --scope colA [--ttl 24h] [--signal URL]  # 打印 token + invite uri
 p2pdrive ls     <invite-uri> [--json]

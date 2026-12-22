@@ -18,14 +18,17 @@ const copyBufSize = 1 << 20
 // index 是 blob 索引的后端抽象；生产后端是 SQLite 单表 blob（见 index_sql.go）。
 type index interface {
 	put(sha string, size int64, name string, addedAt int64) error
+	putRef(sha string, size int64, name string, addedAt int64, extPath string, extMtime int64) error
 	get(sha string) (record, bool, error)
 	close() error
 }
 
 type record struct {
-	Size    int64
-	Name    string
-	AddedAt int64
+	Size     int64
+	Name     string
+	AddedAt  int64
+	ExtPath  string
+	ExtMtime int64
 }
 
 func openStore(root string) (*Store, error) {
@@ -124,24 +127,148 @@ func (s *Store) put(r io.Reader, name string) (core.Hash, int64, error) {
 	return sha, size, nil
 }
 
-func (s *Store) openRange(sha core.Hash, off, n int64) (io.ReadCloser, error) {
-	p, err := s.path(sha)
-	if err != nil {
-		return nil, err
+// putRef 对外部文件流式计算 sha256 并登记绝对路径，不复制字节。
+// 只登记普通文件；哈希前后用同一 fd 校验 size/mtime，避免把算到一半的文件记进去。
+func (s *Store) putRef(filePath, name string) (core.Hash, int64, error) {
+	if filePath == "" {
+		return "", 0, core.E(core.ErrBadRequest, "blob: empty file path")
 	}
-	f, err := os.Open(p)
+	origBase := filepath.Base(filePath)
+	abs, err := filepath.Abs(filePath)
+	if err != nil {
+		return "", 0, core.E(core.ErrBadRequest, "blob: bad file path: %v", err)
+	}
+	abs, err = filepath.EvalSymlinks(abs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, core.E(core.ErrNotFound, "blob: not found")
+			return "", 0, core.E(core.ErrNotFound, "blob: file not found: %s", filePath)
 		}
-		return nil, core.E(core.ErrInternal, "blob: open: %v", err)
+		return "", 0, core.E(core.ErrInternal, "blob: resolve path: %v", err)
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0, core.E(core.ErrNotFound, "blob: file not found: %s", filePath)
+		}
+		return "", 0, core.E(core.ErrInternal, "blob: open ref: %v", err)
+	}
+	defer f.Close()
+	st1, err := f.Stat()
+	if err != nil {
+		return "", 0, core.E(core.ErrInternal, "blob: stat ref: %v", err)
+	}
+	if !st1.Mode().IsRegular() {
+		return "", 0, core.E(core.ErrBadRequest, "blob: not a regular file: %s", filePath)
+	}
+	h := sha256.New()
+	buf := make([]byte, copyBufSize)
+	n, err := io.CopyBuffer(h, f, buf)
+	if err != nil {
+		return "", 0, core.E(core.ErrInternal, "blob: read ref: %v", err)
+	}
+	st2, err := f.Stat()
+	if err != nil {
+		return "", 0, core.E(core.ErrInternal, "blob: stat ref after hash: %v", err)
+	}
+	if n != st1.Size() || st2.Size() != st1.Size() || st2.ModTime().UnixNano() != st1.ModTime().UnixNano() {
+		return "", 0, core.E(core.ErrInternal, "blob: file changed while hashing: %s", filePath)
+	}
+	pathSt, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0, core.E(core.ErrNotFound, "blob: file not found: %s", filePath)
+		}
+		return "", 0, core.E(core.ErrInternal, "blob: stat ref path: %v", err)
+	}
+	if !os.SameFile(st2, pathSt) || pathSt.Size() != st1.Size() || pathSt.ModTime().UnixNano() != st1.ModTime().UnixNano() {
+		return "", 0, core.E(core.ErrInternal, "blob: file changed while hashing: %s", filePath)
+	}
+	if name == "" {
+		name = origBase
+	}
+	sha := core.Hash(hex.EncodeToString(h.Sum(nil)))
+	if err := s.idx.putRef(string(sha), n, name, time.Now().Unix(), abs, st1.ModTime().UnixNano()); err != nil {
+		return "", 0, err
+	}
+	return sha, n, nil
+}
+
+type resolvedBlob struct {
+	path        string
+	isExt       bool
+	expectSize  int64
+	expectMtime int64
+}
+
+// resolvePath 优先 CAS 文件；CAS 不存在时只回退到 SQLite 里已登记的外部引用。
+// 也就是说：没有通过 PutRef/ingest --ref 进入 DB 的路径不可访问，返回 NOT_FOUND。
+func (s *Store) resolvePath(sha core.Hash) (resolvedBlob, error) {
+	casPath, err := s.path(sha)
+	if err != nil {
+		return resolvedBlob{}, err
+	}
+	st, err := os.Stat(casPath)
+	switch {
+	case err == nil:
+		if st.Mode().IsRegular() {
+			return resolvedBlob{path: casPath}, nil
+		}
+		return resolvedBlob{}, core.E(core.ErrInternal, "blob: cas path is not a regular file")
+	case !errors.Is(err, os.ErrNotExist):
+		return resolvedBlob{}, core.E(core.ErrInternal, "blob: stat: %v", err)
+	}
+	rec, ok, err := s.idx.get(string(sha))
+	if err != nil {
+		return resolvedBlob{}, err
+	}
+	if !ok || rec.ExtPath == "" {
+		return resolvedBlob{}, core.E(core.ErrNotFound, "blob: not found")
+	}
+	if !filepath.IsAbs(rec.ExtPath) {
+		return resolvedBlob{}, core.E(core.ErrNotFound, "blob: external path invalid")
+	}
+	return resolvedBlob{
+		path:        rec.ExtPath,
+		isExt:       true,
+		expectSize:  rec.Size,
+		expectMtime: rec.ExtMtime,
+	}, nil
+}
+
+// openResolved 打开解析后的文件，并用打开后的 fd 再校验外部引用的 size/mtime。
+func (s *Store) openResolved(sha core.Hash) (*os.File, resolvedBlob, int64, error) {
+	rb, err := s.resolvePath(sha)
+	if err != nil {
+		return nil, resolvedBlob{}, 0, err
+	}
+	f, err := os.Open(rb.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, resolvedBlob{}, 0, core.E(core.ErrNotFound, "blob: not found")
+		}
+		return nil, resolvedBlob{}, 0, core.E(core.ErrInternal, "blob: open: %v", err)
 	}
 	st, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, core.E(core.ErrInternal, "blob: stat: %v", err)
+		return nil, resolvedBlob{}, 0, core.E(core.ErrInternal, "blob: stat: %v", err)
 	}
-	size := st.Size()
+	if !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, resolvedBlob{}, 0, core.E(core.ErrNotFound, "blob: not a regular file")
+	}
+	if rb.isExt && (st.Size() != rb.expectSize || st.ModTime().UnixNano() != rb.expectMtime) {
+		_ = f.Close()
+		return nil, resolvedBlob{}, 0, core.E(core.ErrNotFound, "blob: external file changed")
+	}
+	return f, rb, st.Size(), nil
+}
+
+func (s *Store) openRange(sha core.Hash, off, n int64) (io.ReadCloser, error) {
+	f, _, size, err := s.openResolved(sha)
+	if err != nil {
+		return nil, err
+	}
 	if off < 0 || off > size {
 		_ = f.Close()
 		return nil, core.E(core.ErrRange, "blob: offset %d out of range [0,%d]", off, size)
@@ -159,18 +286,15 @@ func (s *Store) openRange(sha core.Hash, off, n int64) (io.ReadCloser, error) {
 }
 
 func (s *Store) stat(sha core.Hash) (Info, error) {
-	p, err := s.path(sha)
+	f, rb, size, err := s.openResolved(sha)
 	if err != nil {
 		return Info{}, err
 	}
-	st, err := os.Stat(p)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Info{}, core.E(core.ErrNotFound, "blob: not found")
-		}
-		return Info{}, core.E(core.ErrInternal, "blob: stat: %v", err)
+	_ = f.Close()
+	info := Info{Sha: sha, Size: size}
+	if rb.isExt {
+		info.ExtPath = rb.path
 	}
-	info := Info{Sha: sha, Size: st.Size()}
 	rec, ok, err := s.idx.get(string(sha))
 	if err != nil {
 		return Info{}, err
@@ -183,12 +307,12 @@ func (s *Store) stat(sha core.Hash) (Info, error) {
 }
 
 func (s *Store) has(sha core.Hash) bool {
-	p, err := s.path(sha)
+	f, _, _, err := s.openResolved(sha)
 	if err != nil {
 		return false
 	}
-	st, err := os.Stat(p)
-	return err == nil && st.Mode().IsRegular()
+	_ = f.Close()
+	return true
 }
 
 type rangeReader struct {

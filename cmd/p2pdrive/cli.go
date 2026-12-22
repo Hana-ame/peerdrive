@@ -168,16 +168,23 @@ func cmdID(args []string) int {
 	return exitOK
 }
 
+// cmdIngest 实现 `p2pdrive ingest <file> --collection NAME [--path PATH] [--ref]`。
+// 默认流式拷贝进 CAS；--ref 只登记外部文件路径（零拷贝，文件后续变更/删除会 404）。
 func cmdIngest(args []string) int {
 	fs := newFlagSet("ingest")
 	storage := fs.String("storage", defaultStorage(), "storage directory")
 	collection := fs.String("collection", "", "target collection name")
 	path := fs.String("path", "", "path inside the collection (default: base name of file)")
+	ref := fs.Bool("ref", false, "reference the external file in place instead of copying into CAS")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() != 1 || *collection == "" {
-		fmt.Fprintln(os.Stderr, "usage: p2pdrive ingest <file> --collection NAME [--path PATH] [--storage DIR]")
+		fmt.Fprintln(os.Stderr, "usage: p2pdrive ingest <file> --collection NAME [--path PATH] [--ref] [--storage DIR]")
+		return exitUsage
+	}
+	if !library.ValidName(*collection) {
+		fmt.Fprintf(os.Stderr, "p2pdrive ingest: invalid collection name %q\n", *collection)
 		return exitUsage
 	}
 	file := fs.Arg(0)
@@ -200,13 +207,21 @@ func cmdIngest(args []string) int {
 		fmt.Fprintf(os.Stderr, "p2pdrive ingest: invalid path %q: %v\n", entryPath, err)
 		return exitError
 	}
-	f, err := os.Open(file)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
-		return exitError
+	var (
+		sha  core.Hash
+		size int64
+	)
+	if *ref {
+		sha, size, err = store.PutRef(file, filepath.Base(file))
+	} else {
+		f, oerr := os.Open(file)
+		if oerr != nil {
+			fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", oerr)
+			return exitError
+		}
+		sha, size, err = store.PutNamed(f, filepath.Base(file))
+		_ = f.Close()
 	}
-	defer f.Close()
-	sha, size, err := store.PutNamed(f, filepath.Base(file))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
 		return exitError
@@ -216,7 +231,11 @@ func cmdIngest(args []string) int {
 		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
 		return exitError
 	}
-	fmt.Printf("ingested %s/%s sha=%s size=%d\n", col.Name, entryPath, sha, size)
+	if *ref {
+		fmt.Printf("ingested %s/%s sha=%s size=%d mode=ref\n", col.Name, entryPath, sha, size)
+	} else {
+		fmt.Printf("ingested %s/%s sha=%s size=%d\n", col.Name, entryPath, sha, size)
+	}
 	return exitOK
 }
 

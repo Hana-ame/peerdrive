@@ -16,6 +16,7 @@ type Info struct {
 	Size    int64
 	Name    string // 仅显示用，可空
 	AddedAt int64  // unix 秒
+	ExtPath string `json:"-"` // 非空表示外部引用（绝对路径），仅本地可见
 }
 
 // Store 是 root 下的 CAS + 索引，可并发使用。
@@ -43,6 +44,12 @@ func (s *Store) Put(r io.Reader) (core.Hash, int64, error) { return s.put(r, "")
 // PutNamed 同 Put，并把 name 记入索引；已有记录保留旧名。
 func (s *Store) PutNamed(r io.Reader, name string) (core.Hash, int64, error) {
 	return s.put(r, name)
+}
+
+// PutRef 对外部文件流式计算 sha256 并登记外部路径，不拷贝进 blobs/。
+// 只有登记成功的 sha 才能通过 Stat/Open/Has 访问；文件缺失或 size/mtime 变化返回 NOT_FOUND。
+func (s *Store) PutRef(filePath, name string) (core.Hash, int64, error) {
+	return s.putRef(filePath, name)
 }
 
 // Open 返回 sha 对应 blob 的 [off, off+n) 字节；n<=0 表示到末尾，超出自动 clamp。
