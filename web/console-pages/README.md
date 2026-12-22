@@ -19,7 +19,7 @@
 # 浏览器只能走 classic（WebRTC DataChannel），且必须提供 s= 信令地址
 p2pdrive serve --proto classic --signal wss://your-peerjs
 
-# 入库并设置共享范围
+# 入库并设置共享范围（ingest 默认原地引用，不复制文件；需要独立副本加 --copy）
 p2pdrive ingest ./movie.mkv --collection media --path movies/movie.mkv
 p2pdrive share set media
 
