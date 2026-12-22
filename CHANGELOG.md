@@ -10,7 +10,7 @@
 
 ### Verification
 
-- 本地未 build/test（遵守 CI-only）；等待 push 后 GitHub Actions 记录。
+- GitHub Actions `ci` run `51123233065`（commit `8efbdaf`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿（`go` 含新增 CLI 接线及 `cli_test.go` 用例）。
 
 ## v0.1.0-mvp0 — 2026-12-23
 
