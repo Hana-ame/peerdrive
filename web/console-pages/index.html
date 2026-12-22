@@ -396,9 +396,8 @@
         <li class="step card">
           <div class="step-num">02</div>
           <h4>入库并签发邀请</h4>
-          <p>设置共享范围，签发只读 share token；邀请里的 scope 决定浏览器能看到什么。ingest 默认原地引用，不会复制文件（需要独立副本时加 <code>--copy</code>）。</p>
+          <p>ingest 把文件登记进合集（默认原地引用，不复制；需要独立副本时加 <code>--copy</code>），然后签发只读 share token；邀请里的 scope 直接决定浏览器能看到什么。</p>
           <pre><code>p2pdrive ingest ./movie.mkv --collection media --path movies/movie.mkv
-p2pdrive share set media
 p2pdrive token --scope media</code></pre>
         </li>
         <li class="step card">

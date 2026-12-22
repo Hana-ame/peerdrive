@@ -20,11 +20,10 @@
 # 浏览器只能走 classic（WebRTC DataChannel）；默认信令是公共 PeerJS，可用 --signal 覆盖
 p2pdrive serve --proto classic
 
-# 入库并设置共享范围（ingest 默认原地引用，不复制文件；需要独立副本加 --copy）
+# 入库（ingest 默认原地引用，不复制文件；需要独立副本加 --copy）
 p2pdrive ingest ./movie.mkv --collection media --path movies/movie.mkv
-p2pdrive share set media
 
-# 签发只读 share token 与邀请 URI（邀请自动带 s= 默认公共 PeerJS）
+# 签发只读 share token 与邀请 URI（scope 直接写入 token；邀请自动带 s= 默认公共 PeerJS）
 p2pdrive token --scope media --ttl 24h
 ```
 
