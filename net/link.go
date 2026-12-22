@@ -1271,20 +1271,45 @@ func (l *Link) directLoop(ctx context.Context) {
 			}
 		}
 	case "hy2":
+		// hy2 服务端是「一个监听 = 所有客户端共用一条流队列」，没有 per-connection 回调；
+		// 所以等第一条流真正到达才 admit 会话（空闲的直连监听不能凭空占一个 Accept 名额）。
 		inbox := make(chan Stream, 16)
 		srv, err := hy2NewServer(udp, cert, l.cfg.Secret, l.bw, inbox)
 		if err != nil {
 			l.log.Warn("net: direct hy2 listen failed", "err", err)
 			return
 		}
-		sess := newHy2ServerSession(l.Addr(), directMeta("hy2"), srv, inbox, nil)
-		if l.admit(sess) {
-			l.pushInbox(sess)
+		go func() {
 			select {
-			case <-sess.Done():
+			case first := <-inbox:
+				si := make(chan Stream, 16)
+				si <- first
+				go func() {
+					for {
+						select {
+						case st := <-inbox:
+							select {
+							case si <- st:
+							case <-ctx.Done():
+								return
+							}
+						case <-ctx.Done():
+							return
+						}
+					}
+				}()
+				sess := newHy2ServerSession(l.Addr(), directMeta("hy2"), srv, si, nil)
+				if l.admit(sess) {
+					l.pushInbox(sess)
+				}
 			case <-ctx.Done():
 			case <-l.closing:
 			}
+		}()
+		// 阻塞在这里保持 udp 活着（directLoop 的 defer 会关 udp 并清空 Addr()）。
+		select {
+		case <-ctx.Done():
+		case <-l.closing:
 		}
 	}
 }
