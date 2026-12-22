@@ -18,7 +18,13 @@
   - `rpc`：可选 `ChunkStore` 接口（`ManifestPage` / `OpenChunk`）；`NewServer` 在 Store 实现它时向 `hello.caps` 追加 `chunk.v1`（旧 fakeStore caps 仍为 `["sha256","range"]`）；新增 `x.chunk.manifest`（分页、按 `(scope, fileSha)` 鉴权）与 `x.chunk.open`（header + 原始字节，禁裸 chunk_sha 查询）；`Client` 新增 `ChunkManifest` / `FetchManifest` / `OpenChunk` / `HasCap`。
   - `transfer`：新增 `ChunkSource` / `ChunkTask` / `ChunkFetcher`（默认并发 4、尝试上限 3；`.part.state` 位图续传 + 原子 rename；状态缺失/不匹配截断清空重来；`io.LimitReader(N+1)` 防超大流/OOM；错误分级重试；空文件显式 0 字节分支；整文件 sha 校验后原子改名）；旧顺序 `Manager` 不变。
   - `cmd/p2pdrive`：`serve` 的 caps 增加 `chunk.v1`；新增 `manifest <file_sha> [--json]` 与 `segments <chunk_sha>` 本地查询命令；`ingest` 默认 ref 与 `--copy` 走新分块 manifest 存储。
+  - `transfer.Manager` 原生接入 `ChunkFetcher`（branch `1214-native-chunk`）：新增 `ChunkProvider` 接口与 `tryChunkSave`，`p2pdrive pull`（对端 `HasCap("chunk.v1")`）与 `serve` 管理台传输（`peerRegistry` 实现 `FetchManifest`/`OpenChunk`）优先并发分块下载，失败/旧对端回退 `saveOne`；补 3 个单测（分块成功不走 fallback、manifest UNSUPPORTED 回退、size 不匹配回退）。
   - 文档：`约定.md`、`docs/spec/{data-model,wire,modules}.md`、`docs/cli.md`、`README.md`、`STATUS.md`、`docs/adr/003-mvp1-chunking.md` 补齐分块模型、协议、CLI 与边界。
+- **e2e 三条黄金真断言**（branch `1214-native-chunk`）：
+  - `scripts/e2e.sh` 替换原先 PENDING 骨架：List 校验真实 `ls --json` snapshot 中 `colA/docs/a.txt` 的 sha/size；Pull 用 2.5 MiB 随机文件走 chunk.v1 分块下载 + `.part.state` 位图续传 + 整文件 sha 校验；BrowserSave 由新 `scripts/e2e-browser.mjs` 启动真实 `p2pdrive serve --proto classic`、本地 PeerJS 兼容 WS 信令与 headless Chrome，页面通过 `web/sdk` 保存并独立校验 sha；`finish()` 无 PASS 也失败，不再假绿。
+- **Pages 控制台断线续传 P1a**（branch `1214-web-console`）：
+  - `web/sdk/index.js`：`Client.reconnect()` 用原 invite 重连并刷新 snapshot；`save` 的 `_resumableBody` 块模式按 `startIndex` 续读、blob 模式按 `off` 续读，重连后核对 entry sha/size（变化抛 `ERR_ENTRY_CHANGED`）；`ChunkBodyReader` 支持 `startIndex`；进度新增 `phase:'reconnect'`。
+  - `web/console-pages/index.html`：传输记录显示“重连中”和“已续传 X / Y · 正在重连（第 N/M 次）…”，断开/切换节点停止重连；`web/panel/panel.html` 与页面内联 SDK 同步重建；补客户端断线续传与 entry 变化失败路径测试，`TODO/gh-pages-resume.md` 标记 P1a 完成、P1b 待办。
 - `cmd/p2pdrive` 接线：`serve` 组装 key/gate/blob/library/transfer/net/rpc/api 并启动 P2P accept 与本地 API/console；`id`、`ingest`、`share set/show`、`token` 本地可用；`ls`、`pull` 走真实 `ParseInvite → net.Dial → rpc.Dial → share.get`，`ls --json` 输出 `{"snapshot": ...}`，`pull` 经 `transfer.Manager` 断点续传与整文件校验。
 - `cmd/p2pdrive/adapters.go`：`rpcStore` / `rpcGate` / `apiLibrary` / `apiTransfer` 端口适配，`peerRegistry` + `apiPeerResolver` 让 `POST /api/transfers` 可经 active rpc.Client 拉取远端 blob。
 - `blob` 外部引用：单表 `blob` 增加 `ext_path` / `ext_mtime`；新增 `Store.PutRef(filePath, name)`（流式 sha256 + 规范绝对路径登记，不复制进 `blobs/`）；`resolvePath`/`openResolved` 统一解析并校验外部文件 size/mtime，未登记/变更/缺失返回 `NOT_FOUND`；CAS 优先且保留普通 `Put` 行为。

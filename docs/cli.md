@@ -387,4 +387,4 @@ p2pdrive token --storage ./nodeA --scope pics --ttl 2h
 p2pdrive ingest /mnt/nas/movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv
 ```
 
-默认只把规范绝对路径 + size/mtime 写入 `blob.db`，并生成分块 manifest，文件留在原地，不产生副本；`--ref` 仍可写，但已是默认行为。之后 `token`、`ls`、`pull`、浏览器下载流程完全不变；服务端从原始外部路径读取字节（`blob.open` 对 chunked 文件透明拼装）。外部文件变更或删除后该条目会 404；重新执行同样的 `ingest` 可刷新 sha、分块 manifest 和 Entry。如果希望节点不依赖源文件，加 `--copy` 按 1 MiB 分块复制进 CAS。`serve` 的 `node.caps` 会声明 `chunk.v1`；CLI `pull` 仍然走 `blob.open` 续传，分块并发下载接口 `transfer.ChunkFetcher` 已提供（供未来调度器使用）。
+默认只把规范绝对路径 + size/mtime 写入 `blob.db`，并生成分块 manifest，文件留在原地，不产生副本；`--ref` 仍可写，但已是默认行为。之后 `token`、`ls`、`pull`、浏览器下载流程完全不变；服务端从原始外部路径读取字节（`blob.open` 对 chunked 文件透明拼装）。外部文件变更或删除后该条目会 404；重新执行同样的 `ingest` 可刷新 sha、分块 manifest 和 Entry。如果希望节点不依赖源文件，加 `--copy` 按 1 MiB 分块复制进 CAS。`serve` 的 `node.caps` 会声明 `chunk.v1`；对端声明 `chunk.v1` 时，CLI `pull` 与本地管理台传输优先调用 `x.chunk.manifest` / `x.chunk.open` 走 `transfer.ChunkFetcher` 并发分块下载与 `.part.state` 位图续传；旧节点或取不到 manifest 时自动回退 `blob.open` 顺序续传。多源调度仍留给未来独立 repo。
