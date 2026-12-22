@@ -36,7 +36,7 @@ L0 内核   core（类型+线上契约+错误码，仅 stdlib）
 | `rpc` | L2 | drive 协议 v1 服务端/客户端（4 方法） |
 | `api` | L3 | 本地 HTTP JSON + SSE 管理面 |
 | `web` | L3 | 零依赖 ESM SDK、单文件 `panel.html`、四屏 `console` |
-| `cmd/p2pdrive` | L3 | 单二进制入口：`serve / id / ingest / share / token / ls / pull` 已接线 |
+| `cmd/p2pdrive` | L3 | 单二进制入口：`serve / id / ingest / token / ls / pull` 已接线 |
 
 ## 目录
 
@@ -57,13 +57,13 @@ scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
 - `docs/spec/wire.md`：线上协议 v1
 - `docs/spec/data-model.md`：数据模型
 - `docs/spec/security.md`：安全模型与硬测试
-- `docs/cli.md`：CLI 概念（ingest / share / token）与全部子命令、参数教程
+- `docs/cli.md`：CLI 概念（ingest / token）与全部子命令、参数教程
 - `CHANGELOG.md`：版本与发布说明
 
 ## 当前状态（v0.1.0-mvp0）
 
 - 10 个模块的代码与单元测试已合流入 `1214`；`go`（deps / gofmt / build / vet / test / check-deps）、`web`（80 个 node 测试）、`e2e` 三个 CI job 在合流提交上全绿。
-- `cmd/p2pdrive` 已接线：`serve` 组装 identity/blob/library/transfer/net/rpc/api 并启动本地管理面与 P2P accept 循环；`id / ingest / share / token` 本地可用；`ls / pull` 走真实 invite → net.Dial → rpc；浏览器 classic 与 native 的 DataChannel 握手已对齐（label `ctl` + JSON init）。
+- `cmd/p2pdrive` 已接线：`serve` 组装 identity/blob/library/transfer/net/rpc/api 并启动本地管理面与 P2P accept 循环；`id / ingest / token` 本地可用；`ls / pull` 走真实 invite → net.Dial → rpc；浏览器 classic 与 native 的 DataChannel 握手已对齐（label `ctl` + JSON init）。
 - `blob` 支持外部引用：`p2pdrive ingest <file> --collection NAME [--path PATH]` 默认零拷贝登记外部文件（只记绝对路径 + size/mtime，不复制进 `blobs/`）；只有写入 `blob.db` 的引用可读，源文件缺失、被修改或未登记一律 `NOT_FOUND`（404）；需要独立副本时显式加 `--copy`，CAS 优先。
 - 仍处于 **MVP-0 预览**：`scripts/e2e.sh` 三条黄金（List / Pull / BrowserSave）仍为 `PENDING` 骨架，实网 NAT/TURN 端到端联调与性能冒烟未跑。详见 `STATUS.md` 与 `CHANGELOG.md`。
 - 开发期约束：本地不 `go build` / `go test` / `go vet` / `node --test`，全部编译、测试、静态检查走 GitHub Actions（`.github/workflows/ci.yml`）。

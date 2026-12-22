@@ -101,9 +101,8 @@ func (g *fakeGate) IssueToken(scope string, ttl time.Duration) (string, error) {
 }
 
 type fakeLib struct {
-	mu    sync.Mutex
-	cols  map[string]core.Collection
-	scope Scope
+	mu   sync.Mutex
+	cols map[string]core.Collection
 }
 
 func newFakeLib() *fakeLib { return &fakeLib{cols: make(map[string]core.Collection)} }
@@ -173,49 +172,6 @@ func (f *fakeLib) DeleteCollection(name string) error {
 	}
 	delete(f.cols, name)
 	return nil
-}
-
-func (f *fakeLib) SetScope(s Scope) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	roots := append([]string(nil), s.Roots...)
-	if roots == nil {
-		roots = []string{}
-	}
-	f.scope = Scope{Roots: roots}
-	return nil
-}
-
-func (f *fakeLib) Scope() Scope {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	roots := append([]string(nil), f.scope.Roots...)
-	if roots == nil {
-		roots = []string{}
-	}
-	return Scope{Roots: roots}
-}
-
-func (f *fakeLib) Snapshot() core.ShareSnapshot {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	roots := f.scope.Roots
-	cols := make([]core.Collection, 0, len(f.cols))
-	for _, c := range f.cols {
-		include := len(roots) == 0
-		for _, r := range roots {
-			if r == "" || r == "all" || r == c.Name || strings.HasPrefix(r, c.Name+"/") {
-				include = true
-			}
-		}
-		if include {
-			cols = append(cols, c)
-		}
-	}
-	sort.Slice(cols, func(i, j int) bool { return cols[i].Name < cols[j].Name })
-	b, _ := json.Marshal(cols)
-	sum := sha256.Sum256(append([]byte("scope\n"), b...))
-	return core.ShareSnapshot{Version: hex.EncodeToString(sum[:])[:16], Collections: cols}
 }
 
 func (f *fakeLib) SafeDest(outDir, entryPath string) (string, error) {
@@ -442,34 +398,6 @@ func TestIngestCollectionsShareFlow(t *testing.T) {
 		t.Fatalf("collection name = %q", one.Collection.Name)
 	}
 
-	// PUT /api/share
-	rec = doJSON(t, h, http.MethodPut, "/api/share", `{"roots":["colA"]}`, loop, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("put share status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	var putShare struct {
-		Snapshot core.ShareSnapshot `json:"snapshot"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &putShare); err != nil {
-		t.Fatalf("decode snapshot: %v", err)
-	}
-	if putShare.Snapshot.Version == "" || len(putShare.Snapshot.Collections) != 1 {
-		t.Fatalf("snapshot = %+v", putShare.Snapshot)
-	}
-
-	// GET /api/share
-	rec = doJSON(t, h, http.MethodGet, "/api/share", "", loop, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("get share status = %d", rec.Code)
-	}
-	var sh shareResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &sh); err != nil {
-		t.Fatalf("decode share: %v", err)
-	}
-	if len(sh.Roots) != 1 || sh.Roots[0] != "colA" {
-		t.Fatalf("share roots = %v", sh.Roots)
-	}
-
 	// POST /api/share/token
 	rec = doJSON(t, h, http.MethodPost, "/api/share/token", `{"scope":"colA","ttlSec":3600}`, loop, nil)
 	if rec.Code != http.StatusOK {
@@ -504,9 +432,6 @@ func TestIngestCollectionsShareFlow(t *testing.T) {
 	}
 	if nr.Signal == "" || nr.DirectAddr == "" {
 		t.Fatalf("node signal/direct missing: %+v", nr)
-	}
-	if len(nr.Share.Roots) != 1 || nr.Share.Roots[0] != "colA" {
-		t.Fatalf("node share roots = %v", nr.Share.Roots)
 	}
 	if !strings.HasPrefix(nr.Invite, "p2pdrive://"+testNodeID) {
 		t.Fatalf("node invite = %q", nr.Invite)
@@ -710,9 +635,19 @@ func TestErrorsAndValidation(t *testing.T) {
 	const loop = "127.0.0.1:40013"
 
 	// bad JSON → 400 BAD_REQUEST
-	rec := doJSON(t, h, http.MethodPut, "/api/share", "{", loop, nil)
+	rec := doJSON(t, h, http.MethodPost, "/api/share/token", "{", loop, nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad json status = %d, want 400", rec.Code)
+	}
+
+	// removed /api/share routes → 404 NOT_FOUND
+	rec = doJSON(t, h, http.MethodGet, "/api/share", "", loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/share status = %d, want 404", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodPut, "/api/share", `{"roots":[]}`, loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("PUT /api/share status = %d, want 404", rec.Code)
 	}
 
 	// ingest with collection but no path → 400

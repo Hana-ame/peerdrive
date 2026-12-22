@@ -24,7 +24,6 @@ NodeInfo       { "nodeId": "<32hex>", "proto": "quic", "caps": [] }
   blobs/<sha[:2]>/<sha>       CAS 文件（内容寻址）
   tmp/<rand>.part             Put 的临时文件 → 写完 rename
   collections/<name>.json     合集（原子写：tmp + rename）
-  share.json                  { "roots": ["colA", "colA/dir"] }
 ```
 
 唯一索引表（SQLite **只有这一张**）：

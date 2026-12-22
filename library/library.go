@@ -17,14 +17,6 @@ func openLibrary(dir string) (*Library, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "collections"), 0o755); err != nil {
 		return nil, core.E(core.ErrInternal, "library: mkdir collections: %v", err)
 	}
-	sharePath := filepath.Join(dir, "share.json")
-	if _, err := os.Stat(sharePath); errors.Is(err, os.ErrNotExist) {
-		if err := writeFileAtomic(sharePath, []byte("{\"roots\":[]}\n")); err != nil {
-			return nil, err
-		}
-	} else if err != nil {
-		return nil, core.E(core.ErrInternal, "library: stat share.json: %v", err)
-	}
 	return &Library{dir: dir}, nil
 }
 

@@ -45,22 +45,14 @@ type Store interface {
 	PutRef(filePath, name string) (core.Hash, int64, error)
 }
 
-// Scope is the persisted share scope: roots are "col" or "col/prefix" strings.
-type Scope struct {
-	Roots []string `json:"roots"`
-}
-
-// Library is the collections/share port (*library.Library plus a small cmd-side
-// adapter for Scope / SafeDest / optional CollectionUpdatedAt).
+// Library is the collections port (*library.Library plus a small cmd-side
+// adapter for SafeDest / optional CollectionUpdatedAt).
 type Library interface {
 	PutCollection(c core.Collection) error
 	AddEntry(collection string, e core.Entry) (core.Collection, error)
 	GetCollection(name string) (core.Collection, error)
 	ListCollections() ([]core.Collection, error)
 	DeleteCollection(name string) error
-	SetScope(s Scope) error
-	Scope() Scope
-	Snapshot() core.ShareSnapshot
 	SafeDest(outDir, entryPath string) (string, error)
 }
 

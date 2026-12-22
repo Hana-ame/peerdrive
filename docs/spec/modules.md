@@ -28,7 +28,7 @@ web/sdk ──(纯 JS，镜像 core 的类型与 4 个方法)──► rpc 协�
 | `blob` | 磁盘 CAS + SQLite（`blob` 单表） | `database/sql` 池；每 `Put`/`Open` 独立 |
 | `net` | 1 个 `Link`：信令 WS + 每个 peer 1 条 `Session` | 每会话 1 个 accept 循环 + 每流 1 个 goroutine |
 | `identity` | 1 个 Ed25519 key 文件 + `Gate`（无状态） | 无锁 |
-| `library` | `collections/*.json` + `share.json`（**不做内存缓存**，每次读盘） | 写用临时文件 + rename；process-safe |
+| `library` | `collections/*.json`（**不做内存缓存**，每次读盘） | 写用临时文件 + rename；process-safe |
 | `transfer` | `map[jobID]Job` + 取消 context | 每任务 1 goroutine，默认并发 2 |
 | `rpc` | 每会话 `caller`（hello 后固定） | 每流 1 goroutine |
 | `api` | `http.Server` + SSE 订阅者表 | 标准 `net/http` |
@@ -486,7 +486,7 @@ token：正常/改 payload 一位/改 mac/过期/缺段；invite roundtrip 与�
 ```
 library/
   library.go   Open / PutCollection / GetCollection / ListCollections / DeleteCollection / AddEntry
-  share.go     SetScope / Scope / Snapshot / SnapshotFor / Allows
+  share.go     SnapshotFor / Allows
   path.go      ValidName / ValidEntryPath / SafeDest
 ```
 
@@ -495,13 +495,9 @@ library/
 ```go
 package library
 
-type Scope struct {
-	Roots []string `json:"roots"` // "colA" 或 "colA/dir/sub"
-}
-
 type Library struct{ /* dir */ }
 
-func Open(dir string) (*Library, error) // dir=存储根；内部用 <dir>/collections、<dir>/share.json
+func Open(dir string) (*Library, error) // dir=存储根；内部用 <dir>/collections
 
 // ---- 合集 ----
 func (l *Library) PutCollection(c core.Collection) error      // 全量替换；路径/重复/sha 校验；entries 按 Path 排序
@@ -510,10 +506,7 @@ func (l *Library) GetCollection(name string) (core.Collection, error)
 func (l *Library) ListCollections() ([]core.Collection, error) // 按 Name 排序
 func (l *Library) DeleteCollection(name string) error
 
-// ---- 共享 ----
-func (l *Library) SetScope(s Scope) error          // 校验 roots 合法且对应合集存在
-func (l *Library) Scope() Scope
-func (l *Library) Snapshot() core.ShareSnapshot    // 按当前 Scope() 过滤
+// ---- 共享快照（只按调用方 scope 生成，不落盘默认 roots） ----
 func (l *Library) SnapshotFor(scope string) (core.ShareSnapshot, error) // ""|"all" = 全量；"col[/prefix]" = 过滤后
 func (l *Library) Allows(scope string, sha core.Hash) bool // SnapshotFor 里是否含该 sha
 
@@ -525,7 +518,7 @@ func SafeDest(outDir, entryPath string) (string, error)
 
 ### 实现方式
 
-- **存储**：`<dir>/collections/<name>.json`（`core.Collection` 的 JSON，格式化输出）；写：`<name>.json.tmp` → `os.Rename`。`<dir>/share.json` = `Scope`。**不做内存缓存**：每次调用读盘（文件很小），多进程读写安全。
+- **存储**：`<dir>/collections/<name>.json`（`core.Collection` 的 JSON，格式化输出）；写：`<name>.json.tmp` → `os.Rename`。**不做内存缓存**：每次调用读盘（文件很小），多进程读写安全。
 - `ValidName`：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`。
 - `ValidEntryPath(p)`：非空、≤1024；不能首尾 `/` 或含 `//`；按 `/` 分段，每段非空、非 `.`/`..`、不含 `< > : " | ? * \` 与控制字符、不以空格/点结尾、不是 Windows 保留名（`CON PRN AUX NUL COM1-9 LPT1-9`，忽略大小写、带扩展名也算）、不是 8.3 短名形态（`~` 结尾段）。
 - `SafeDest(outDir, p)`：先 `ValidEntryPath(p)`；`dst := filepath.Join(outDir, filepath.FromSlash(p))`；`filepath.Rel(outDir, dst)` 不得以 `..` 开头；`os.Lstat(dst)` 若为 symlink → 拒。
@@ -737,14 +730,12 @@ api/
 
 | 方法 | 路径 | 请求 | 响应 |
 |---|---|---|---|
-| GET | `/api/node` | — | `{nodeId, proto, caps, signal, directAddr, secretSet:bool, share:{roots}, invite:"p2pdrive://..."}` |
+| GET | `/api/node` | — | `{nodeId, proto, caps, signal, directAddr, secretSet:bool, invite:"p2pdrive://..."}` |
 | POST | `/api/ingest?collection=&path=` | 原始 body（流式） | `{sha,size}`（给了 collection 则同时 `AddEntry`） |
 | POST | `/api/ingest` | `{localPath, collection?, path?}` | `{sha,size}` |
 | GET | `/api/collections` | — | `{collections:[{name, entries, updatedAt}]}` |
 | PUT | `/api/collections/{name}` | `{entries:[{path,sha,size}]}` | `{collection}` |
 | DELETE | `/api/collections/{name}` | — | 204 |
-| GET | `/api/share` | — | `{roots:[...]}` |
-| PUT | `/api/share` | `{roots:[...]}` | `{snapshot:{version,...}}` |
 | POST | `/api/share/token` | `{scope, ttlSec}` | `{token, uri}` |
 | GET | `/api/transfers` | — | `{jobs:[Job]}` |
 | POST | `/api/transfers` | `{uri, path, out}` | `{id}` |
@@ -836,7 +827,7 @@ client.close()
   - 有 `window.showSaveFilePicker`：`fh = await showSaveFilePicker({suggestedName})` → `w = await fh.createWritable()` → 循环 `reader.read()` → `w.write(chunk)` + `sha.update(chunk)` + `onProgress({done, total})` → `await w.close()` → 校验 `sha.hex() === entry.sha`（不符 → reject）。
   - 无：累积 `Blob` → 校验 → `URL.createObjectURL` + `<a download>` 点击。
 - **panel.html**：`#u=<urlencoded invite>` 或输入框粘贴；展示 `share()` 树（合集 → entries）；点击调 `save()`；顶部状态条（nodeId、proto、进度）。单文件、无外链依赖。
-- **console**：四屏（合集增删/上传 = `/api/collections` + `/api/ingest`；共享范围/发 token = `/api/share*`；传输 = `/api/transfers` + SSE `/api/events`；节点 = `/api/node`），原生 ESM + `fetch`，同源部署（由 `api` 静态托管），不做构建链以外的框架。
+- **console**：四屏（合集增删/上传 = `/api/collections` + `/api/ingest`；发 token = `/api/share/token`；传输 = `/api/transfers` + SSE `/api/events`；节点 = `/api/node`），原生 ESM + `fetch`，同源部署（由 `api` 静态托管），不做构建链以外的框架。
 
 ### 测试
 
@@ -856,7 +847,7 @@ client.close()
 cmd/p2pdrive/
   main.go     子命令分发
   serve.go    serve：组装 + 启动顺序
-  cli.go      ingest / share / token / id
+  cli.go      ingest / token / id
   remote.go   ls / pull（dial 远端：net.Link → rpc.Client → transfer）
 ```
 
@@ -868,7 +859,6 @@ p2pdrive serve  [--storage DIR] [--api 127.0.0.1:7460] [--signal URL] [--proto q
                 [--stun host:port,...]
 p2pdrive id     [--storage DIR]                             # 打印 nodeID + invite
 p2pdrive ingest <file> --storage DIR --collection NAME [--path PATH] [--ref]  # --ref 外部引用零拷贝
-p2pdrive share  set|show --storage DIR [roots...]           # 例：p2pdrive share set colA dir/x
 p2pdrive token  --storage DIR --scope colA [--ttl 24h] [--signal URL]  # 打印 token + invite uri
 p2pdrive ls     <invite-uri> [--json]
 p2pdrive pull   <invite-uri> <collection/entrypath> --out DIR [--proto quic] [--signal URL]
@@ -909,7 +899,7 @@ tm := transfer.NewManager(transfer.Options{Sources: []transfer.Source{transfer.P
 id, _ := tm.Save(ctx, path, entry, dst); tm.Wait(ctx, id)   // 进度打到 stderr
 ```
 
-- `ingest` / `share` / `token` / `id` 直接开存储（不要求 `serve` 在跑）：`blob.Open` + `library.Open` + `identity`。`--storage` 默认 `~/.p2pdrive`。
+- `ingest` / `token` / `id` 直接开存储（不要求 `serve` 在跑）：`blob.Open` + `library.Open` + `identity`。`--storage` 默认 `~/.p2pdrive`。
 - flag 用标准库 `flag`（每个子命令一个 `FlagSet`）；env 兜底 `P2PDRIVE_*`；不引 cobra。
 - 退出码：0 成功；1 运行错；2 用法错。
 

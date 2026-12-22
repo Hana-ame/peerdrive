@@ -28,8 +28,6 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/collections/{name}", s.handlePutCollection)
 	m.HandleFunc("GET /api/collections/{name}", s.handleGetCollection)
 	m.HandleFunc("DELETE /api/collections/{name}", s.handleDeleteCollection)
-	m.HandleFunc("GET /api/share", s.handleGetShare)
-	m.HandleFunc("PUT /api/share", s.handlePutShare)
 	m.HandleFunc("POST /api/share/token", s.handleShareToken)
 	m.HandleFunc("GET /api/transfers", s.handleListTransfers)
 	m.HandleFunc("POST /api/transfers", s.handleCreateTransfer)
@@ -110,19 +108,14 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 
 // ---- GET /api/node ----
 
-type shareResponse struct {
-	Roots []string `json:"roots"`
-}
-
 type nodeResponse struct {
-	NodeID     string        `json:"nodeId"`
-	Proto      string        `json:"proto"`
-	Caps       []string      `json:"caps"`
-	Signal     string        `json:"signal"`
-	DirectAddr string        `json:"directAddr"`
-	SecretSet  bool          `json:"secretSet"`
-	Share      shareResponse `json:"share"`
-	Invite     string        `json:"invite"`
+	NodeID     string   `json:"nodeId"`
+	Proto      string   `json:"proto"`
+	Caps       []string `json:"caps"`
+	Signal     string   `json:"signal"`
+	DirectAddr string   `json:"directAddr"`
+	SecretSet  bool     `json:"secretSet"`
+	Invite     string   `json:"invite"`
 }
 
 func (s *Server) nodeID() string {
@@ -161,12 +154,6 @@ func buildInvite(nodeID string, st NodeStatus, token string) string {
 
 func (s *Server) handleNode(w http.ResponseWriter, r *http.Request) {
 	st := s.status()
-	roots := []string{}
-	if s.deps.Lib != nil {
-		if sc := s.deps.Lib.Scope(); sc.Roots != nil {
-			roots = sc.Roots
-		}
-	}
 	id := s.nodeID()
 	writeJSON(w, http.StatusOK, nodeResponse{
 		NodeID:     id,
@@ -175,7 +162,6 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request) {
 		Signal:     st.Signal,
 		DirectAddr: st.DirectAddr,
 		SecretSet:  st.SecretSet,
-		Share:      shareResponse{Roots: roots},
 		Invite:     buildInvite(id, st, ""),
 	})
 }
@@ -365,47 +351,6 @@ func (s *Server) handleDeleteCollection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// ---- /api/share ----
-
-func (s *Server) handleGetShare(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Lib == nil {
-		writeError(w, core.E(core.ErrInternal, "library not configured"))
-		return
-	}
-	roots := []string{}
-	if sc := s.deps.Lib.Scope(); sc.Roots != nil {
-		roots = sc.Roots
-	}
-	writeJSON(w, http.StatusOK, shareResponse{Roots: roots})
-}
-
-func (s *Server) handlePutShare(w http.ResponseWriter, r *http.Request) {
-	if s.deps.Lib == nil {
-		writeError(w, core.E(core.ErrInternal, "library not configured"))
-		return
-	}
-	var body shareResponse
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeError(w, err)
-		return
-	}
-	roots := body.Roots
-	if roots == nil {
-		roots = []string{}
-	}
-	if err := s.deps.Lib.SetScope(Scope{Roots: roots}); err != nil {
-		writeError(w, err)
-		return
-	}
-	snap := s.deps.Lib.Snapshot()
-	if snap.Collections == nil {
-		snap.Collections = []core.Collection{}
-	}
-	writeJSON(w, http.StatusOK, struct {
-		Snapshot core.ShareSnapshot `json:"snapshot"`
-	}{Snapshot: snap})
 }
 
 // ---- POST /api/share/token ----
