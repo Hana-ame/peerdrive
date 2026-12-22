@@ -17,6 +17,7 @@
 - `cmd/p2pdrive ingest --ref`：零拷贝登记外部文件，输出追加 `mode=ref`；CLI 在哈希前校验合集名与入口路径。
 - 浏览器 ↔ native classic 互通：`web/sdk` 使用 `ctl` DataChannel label 并发送 `{"type":"init","proto":"classic"}` 握手；`net` listener 接受任意 label 的首条通道。
 - `docs/cli.md`：补充 `ingest` / `share` / `token` 概念说明，以及 `serve` / `id` / `ingest` / `share` / `token` / `ls` / `pull` 全部子命令与参数教程。
+- Web SDK 支持 `chunk.v1`：`web/sdk/rpc.js` 新增 `chunkManifest` / `fetchChunkManifest` / `openChunk`；`Client.open(off=0)` / `save` 在节点声明 `chunk.v1` 时按 manifest + `x.chunk.open` 分块读取并逐块校验 sha256（`ChunkBodyReader` 整块缓冲、单块超时/截断/校验失败自动重试，默认 3 次）；旧节点、`off>0` 或 `UNSUPPORTED` 回退 `blob.open`；`web/panel/panel.html` 同步重建。
 
 ### Changed
 
@@ -25,6 +26,7 @@
 - 移除本地默认共享范围 `share.json`、`p2pdrive share set/show` 命令及 `GET/PUT /api/share` 接口；远端可见范围只由 token 的 `scope` 决定，避免“默认范围”与实际鉴权不一致造成误解。
 - 本地 API `POST /api/ingest` 的 JSON `localPath` 模式改为 `Store.PutRef` 原地引用；原始字节流上传模式仍走 `Store.Put`（必须落盘保存字节）。
 - `serve` / `token` / `id` 的 `--signal` 默认值改为公共 PeerJS `wss://0.peerjs.com`（`P2PDRIVE_SIGNAL` 可覆盖，`--signal ""` 可关闭）；`id` 新增 `--signal` 参数。
+- `p2pdrive pull` 落盘路径改为保留完整条目路径 `<collection>/<entrypath>`（例如 `--out ./dl` 保存 `media/files/sample.bin` 到 `./dl/media/files/sample.bin`），与 `ls` / 网页显示一致。
 
 ### Verification
 

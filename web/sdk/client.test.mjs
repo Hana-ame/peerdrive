@@ -10,6 +10,12 @@ const NODE = '0123456789abcdef0123456789abcdef'
 const TOKEN = 'v1.tok.sig'
 const CONTENT = new TextEncoder().encode('hello peerdrive! ' + 'x'.repeat(100))
 const SHA = createHash('sha256').update(CONTENT).digest('hex')
+const CHUNK_SIZE = 32
+const CHUNKS = []
+for (let off = 0, i = 0; off < CONTENT.length; off += CHUNK_SIZE, i += 1) {
+  const part = CONTENT.subarray(off, Math.min(CONTENT.length, off + CHUNK_SIZE))
+  CHUNKS.push({ i, off, n: part.length, sha: createHash('sha256').update(part).digest('hex') })
+}
 const URI = `p2pdrive://${NODE}?s=${encodeURIComponent('wss://signal.example.com')}&t=${encodeURIComponent(TOKEN)}`
 const tick = () => new Promise((r) => setTimeout(r, 0))
 // mux.concatBytes 只接受两个参数（热路径无分配），这里给测试用一个折叠版的多块拼接。
@@ -75,7 +81,8 @@ function makeHarness(opts = {}) {
 
   const defaultHandler = (req, ctx) => {
     if (req.m === 'hello') {
-      ctx.respond(encodeMsg({ ok: true, node: { nodeId: NODE, proto: 'classic', caps: ['sha256', 'range'] }, scope: 'col' }))
+      const caps = opts.chunkCaps ? ['sha256', 'range', 'chunk.v1'] : ['sha256', 'range']
+      ctx.respond(encodeMsg({ ok: true, node: { nodeId: NODE, proto: 'classic', caps }, scope: 'col' }))
     } else if (req.m === 'share.get') {
       ctx.respond(
         encodeMsg({
@@ -91,6 +98,29 @@ function makeHarness(opts = {}) {
       const want = req.p.n > 0 ? Math.min(req.p.n, CONTENT.length - off) : CONTENT.length - off
       const header = encodeMsg({ ok: true, sha: req.p.sha, size: CONTENT.length, off, n: want })
       ctx.respond(concatBytes(header, CONTENT.subarray(off, off + want)))
+    } else if (req.m === 'x.chunk.manifest') {
+      const after = req.p.after || 0
+      const end = Math.min(after + 2, CHUNKS.length)
+      ctx.respond(
+        encodeMsg({
+          ok: true,
+          fileSha: req.p.fileSha,
+          size: CONTENT.length,
+          chunkSize: CHUNK_SIZE,
+          chunkCount: CHUNKS.length,
+          chunks: CHUNKS.slice(after, end),
+          next: end,
+        }),
+      )
+    } else if (req.m === 'x.chunk.open') {
+      const idx = req.p.idx
+      const ch = CHUNKS[idx]
+      if (!ch) {
+        ctx.respond(encodeMsg({ ok: false, code: 'NOT_FOUND', msg: 'chunk not found' }))
+      } else {
+        const header = encodeMsg({ ok: true, fileSha: req.p.fileSha, idx, sha: ch.sha, size: ch.n })
+        ctx.respond(concatBytes(header, CONTENT.subarray(ch.off, ch.off + ch.n)))
+      }
     } else if (req.m === 'ping') {
       ctx.respond(encodeMsg({ ok: true, t: Date.now() * 1e6 }))
     } else {
@@ -340,7 +370,7 @@ describe('client/connect 全链路（伪服务端）', () => {
     assert.equal(client.scope, 'col')
     const hello = h.requests.find((r) => r.m === 'hello')
     assert.equal(hello.v, 1)
-    assert.deepEqual(hello.p, { v: 1, caps: ['sha256', 'range'], token: TOKEN })
+    assert.deepEqual(hello.p, { v: 1, caps: ['sha256', 'range', 'chunk.v1'], token: TOKEN })
     assert.ok(progress.some((p) => p.phase === 'connect' && p.step === 'signal'))
     assert.ok(progress.some((p) => p.phase === 'connect' && p.step === 'rtc'))
     assert.ok(progress.some((p) => p.phase === 'hello' && p.done === true))
@@ -452,5 +482,112 @@ describe('client/connect 全链路（伪服务端）', () => {
     await client.share()
     h.dcs[0].close()
     await assert.rejects(() => client.share(), (e) => e.code === 'ERR_CLOSED')
+  })
+
+  it('节点声明 chunk.v1：open / save 走 x.chunk.manifest + x.chunk.open，逐块校验', async () => {
+    const h = makeHarness({ chunkCaps: true })
+    const { env, files } = makeFileEnv()
+    const progress = []
+    const client = await connect(URI, {
+      WebSocket: h.WebSocketImpl,
+      RTCPeerConnection: h.RTCPeerConnectionImpl,
+      env,
+    })
+    assert.equal(client.supportsChunks, true)
+    assert.equal(client.hasCap('chunk.v1'), true)
+
+    const got = await readAll(await client.open('col/dir/a.bin'))
+    assert.deepEqual(got, CONTENT)
+    assert.equal(h.requests.filter((r) => r.m === 'blob.open').length, 0)
+    assert.ok(h.requests.some((r) => r.m === 'x.chunk.manifest'))
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open').length, CHUNKS.length)
+
+    // off>0 仍走 blob.open range
+    const tail = await readAll(await client.open('col/dir/a.bin', { off: 6 }))
+    assert.deepEqual(tail, CONTENT.subarray(6))
+    assert.ok(h.requests.some((r) => r.m === 'blob.open' && r.p.off === 6))
+
+    const res = await client.save('col/dir/a.bin', { name: 'chunked.bin', onProgress: (p) => progress.push(p) })
+    assert.deepEqual(res, { bytes: CONTENT.length, shaOk: true })
+    assert.equal(files.length, 1)
+    assert.equal(files[0].name, 'chunked.bin')
+    assert.deepEqual(cat(...files[0].chunks), CONTENT)
+    assert.ok(progress.some((p) => p.phase === 'download' && p.mode === 'chunk' && p.chunkCount === CHUNKS.length && p.path === 'col/dir/a.bin'))
+    assert.ok(progress.some((p) => p.phase === 'done' && p.mode === 'chunk' && p.shaOk === true))
+    client.close()
+  })
+
+  it('chunk.v1 某块首次截断 → 自动重试同块成功，不 abort、不吐半块', async () => {
+    let first = true
+    const h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m !== 'x.chunk.open' || req.p.idx !== 1 || !first) return false
+        first = false
+        const ch = CHUNKS[1]
+        const header = encodeMsg({ ok: true, fileSha: req.p.fileSha, idx: 1, sha: ch.sha, size: ch.n })
+        ctx.respond(concatBytes(header, CONTENT.subarray(ch.off, ch.off + Math.max(0, ch.n - 1))))
+        return true
+      },
+    })
+    const { env, files } = makeFileEnv()
+    const client = await connect(URI, {
+      WebSocket: h.WebSocketImpl,
+      RTCPeerConnection: h.RTCPeerConnectionImpl,
+      env,
+      chunkRetryBaseMs: 0,
+    })
+    const res = await client.save('col/dir/a.bin', { name: 'retry.bin' })
+    assert.deepEqual(res, { bytes: CONTENT.length, shaOk: true })
+    assert.equal(files.length, 1)
+    assert.equal(files[0].aborted, false)
+    assert.equal(files[0].closed, true)
+    assert.deepEqual(cat(...files[0].chunks), CONTENT)
+    assert.deepEqual(files[0].chunks.map((c) => c.length), CHUNKS.map((c) => c.n))
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 1).length, 2)
+    client.close()
+  })
+
+  it('chunk.v1 某块字节被篡改 → 重试到上限后 reject ERR_SHA_MISMATCH 并 abort', async () => {
+    const h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m !== 'x.chunk.open' || req.p.idx !== 1) return false
+        const ch = CHUNKS[1]
+        const bad = new Uint8Array(CONTENT.subarray(ch.off, ch.off + ch.n))
+        bad[0] ^= 0xff
+        const header = encodeMsg({ ok: true, fileSha: req.p.fileSha, idx: 1, sha: ch.sha, size: ch.n })
+        ctx.respond(concatBytes(header, bad))
+        return true
+      },
+    })
+    const { env, files } = makeFileEnv()
+    const client = await connect(URI, {
+      WebSocket: h.WebSocketImpl,
+      RTCPeerConnection: h.RTCPeerConnectionImpl,
+      env,
+      chunkRetryBaseMs: 0,
+    })
+    await assert.rejects(() => client.save('col/dir/a.bin'), (e) => e.code === 'ERR_SHA_MISMATCH')
+    assert.equal(files.length, 1)
+    assert.equal(files[0].aborted, true)
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 1).length, 3)
+    client.close()
+  })
+
+  it('节点声明 chunk.v1 但 x.chunk.manifest → UNSUPPORTED 时回退 blob.open', async () => {
+    const h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m !== 'x.chunk.manifest') return false
+        ctx.respond(encodeMsg({ ok: false, code: 'UNSUPPORTED', msg: 'chunk disabled' }))
+        return true
+      },
+    })
+    const client = await connect(URI, { WebSocket: h.WebSocketImpl, RTCPeerConnection: h.RTCPeerConnectionImpl, env: makeFileEnv().env })
+    const got = await readAll(await client.open('col/dir/a.bin'))
+    assert.deepEqual(got, CONTENT)
+    assert.ok(h.requests.some((r) => r.m === 'blob.open'))
+    client.close()
   })
 })

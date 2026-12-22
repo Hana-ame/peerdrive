@@ -891,7 +891,7 @@ web/sdk/invite.js    parseInvite(uri)
 web/sdk/signal.js    PeerJS-WS 子集（OPEN/OFFER/ANSWER/CANDIDATE/HEARTBEAT）
 web/sdk/rtc.js       establish() → RTCPeerConnection + DataChannel("drive")
 web/sdk/mux.js       9 字节帧多路复用（与 net/mux.go 同格式）
-web/sdk/rpc.js       hello / share.get / blob.open 客户端
+web/sdk/rpc.js       核心 4 方法 + x.chunk.manifest / x.chunk.open 客户端
 web/sdk/sha256.js    增量 SHA-256（取自 peerdrive-client 的纯 JS 实现）
 web/sdk/save.js      showSaveFilePicker 流式写盘 / 内存 Blob 回退
 web/panel/panel.html 单文件消费端（build.mjs 把 sdk 内联成 <script>）
@@ -909,6 +909,7 @@ const client = await connect('p2pdrive://<nodeID>?s=...&t=...', {
   onProgress: (p) => {}, // {phase:'connect'|'hello'|'share'|'download', ...}
 })
 client.node              // { nodeId, proto, caps }
+client.hasCap('chunk.v1') // true 时 open(off=0) / save 走分块；旧节点自动回退 blob.open
 await client.share()     // Promise<ShareSnapshot>
 await client.open('col/dir/f.bin', { off: 0 } = {}) // Promise<ReadableStream<Uint8Array>>
 await client.save('col/dir/f.bin', { name: 'f.bin', onProgress } = {})
@@ -920,7 +921,8 @@ client.close()
 
 - **信令**：`new WebSocket(signal)`（`wss://<host>/peerjs?key=peerjs&id=<rand8>&token=<rand>`）→ 发/收类型同 `net/peerjs.go`；浏览器是 **offerer**（DataChannel 只能 offerer 建）：`pc.createDataChannel('ctl', {ordered:true})` → `createOffer` → `setLocalDescription` → 发 `OFFER{dst: nodeID, payload:{type:'data', connectionId, label:'ctl', metadata:'p2pd/1;proto=classic', ...}}`；收 `ANSWER` → `setRemoteDescription`；`CANDIDATE` 双向转发；DC open 后先做 classic 握手（浏览器发 `{"type":"init","proto":"classic"}`，等节点回同形 init），再交给 mux；ICE 失败/15 s 超时 → reject（`ERR_CONNECT`）。
 - **mux.js**：`DataChannel` 上 `arrayBuffer` 按 9 字节头拆帧 `[type:1][streamID:4][len:4]`；客户端分配 `streamID`（从 1 起）；`openStream()` 发 OPEN 帧返回 `{write(Uint8Array), read():Promise<chunk>, close()}`。
-- **rpc.js**：与 `core` 同构——每请求开一条流，写 `TextEncoder` 的 JSON（前缀 4 字节内嵌在 mux payload 里，即 `WriteMsg` 同格式）→ 读响应 `{ok, ...}`；`blob.open` 读完 header 后 `remain` 字节走 `reader`。
+- **rpc.js**：与 `core` 同构——每请求开一条流，写 `TextEncoder` 的 JSON（前缀 4 字节内嵌在 mux payload 里，即 `WriteMsg` 同格式）→ 读响应 `{ok, ...}`；`blob.open` / `x.chunk.open` 读完 header 后 `remain` 字节走 `reader`。`caps` 默认 `['sha256','range','chunk.v1']`；`chunkManifest` / `fetchChunkManifest`（分页 + 元数据/索引/总大小校验）/ `openChunk`（header 校验）。
+- **chunk 读取（index.js）**：`hasCap('chunk.v1')` 且 `off=0` 时 `fetchChunkManifest` → `ChunkBodyReader` 逐块 `openChunk`，校验 `header.sha/size` 对齐 manifest、读完每块校验 chunk sha256；任一块不符 `ERR_SHA_MISMATCH`。`off>0` 或旧节点走 `blob.open`；`x.chunk.manifest` 返回 `UNSUPPORTED` 也回退 `blob.open`。进度事件带 `mode:'chunk'|'blob'`、`chunkCount`、`chunkSize`。
 - **save.js**：
   - 有 `window.showSaveFilePicker`：`fh = await showSaveFilePicker({suggestedName})` → `w = await fh.createWritable()` → 循环 `reader.read()` → `w.write(chunk)` + `sha.update(chunk)` + `onProgress({done, total})` → `await w.close()` → 校验 `sha.hex() === entry.sha`（不符 → reject）。
   - 无：累积 `Blob` → 校验 → `URL.createObjectURL` + `<a download>` 点击。
@@ -929,7 +931,7 @@ client.close()
 
 ### 测试
 
-`node --test`（不经浏览器）：sha256 向量、invite 解析、mux 拆帧/组帧（对拍 Go 侧同格式）；e2e 由 `scripts/e2e.sh` 起真实浏览器（Playwright）跑 BrowserSave。
+`node --test`（不经浏览器）：sha256 向量、invite 解析、mux 拆帧/组帧（对拍 Go 侧同格式）、rpc `x.chunk.*`、client 端到端（chunk.v1 分块下载/校验/篡改拒绝/UNSUPPORTED 回退）、`panel.html` 内联 SDK 逐字节一致性；e2e 由 `scripts/e2e.sh` 起真实浏览器（Playwright）跑 BrowserSave。
 
 ---
 
@@ -996,7 +998,7 @@ sess, _ := link.Dial(ctx, inv.NodeID, net.DialOptions{Signal: inv.Signal, Proto:
 cl, _ := rpc.Dial(ctx, sess, rpc.ClientOptions{Token: inv.Token})
 snap, _ := cl.ShareGet(ctx)
 entry, _ := transfer.FindEntry(snap, path)          // path = "collection/entrypath"
-dst, _ := library.SafeDest(outDir, entry.Path)
+dst, _ := library.SafeDest(outDir, path)             // 保留完整 collection/entrypath
 tm := transfer.NewManager(transfer.Options{Sources: []transfer.Source{transfer.PeerSource{cl}}})
 id, _ := tm.Save(ctx, path, entry, dst); tm.Wait(ctx, id)   // 进度打到 stderr
 ```

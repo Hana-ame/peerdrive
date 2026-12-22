@@ -255,7 +255,7 @@ p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|cl
 |---|---|---|---|
 | `<invite-uri>` | 是 | — | `p2pdrive://...` 邀请 URI |
 | `<collection/entrypath>` | 是 | — | 条目路径，格式为 `合集名/合集内路径`，例如 `media/movies/movie.mkv`；可用 `ls` 查询 |
-| `--out DIR` | 否 | `.` | 落盘目录；实际文件保存到 `<out>/<entry.Path>`（entry.Path 不含合集前缀），例如 `--out ./dl` 保存 `media/movies/movie.mkv` 到 `./dl/movies/movie.mkv` |
+| `--out DIR` | 否 | `.` | 落盘目录；实际文件保存到 `<out>/<collection>/<entry.Path>`，与显示的条目路径一致，例如 `--out ./dl` 保存 `media/movies/movie.mkv` 到 `./dl/media/movies/movie.mkv` |
 | `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议，需与服务端一致 |
 | `--signal URL` | 否 | 空 | 覆盖邀请 URI 中的 `s` 信令地址 |
 
@@ -269,6 +269,7 @@ p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|cl
 ```bash
 p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download --proto quic
 # done 4294967296 bytes sha=ok
+# 保存到 ./download/media/movies/movie.mkv
 
 # 浏览器兼容（服务端 classic）
 p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download --proto classic
