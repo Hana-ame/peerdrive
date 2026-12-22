@@ -361,6 +361,26 @@ func (l *Link) Close() error
 - `session` 半关（Close 后 `Done()` 关闭）。
 - 合约测试用 `-short` 跳 hy2（CI 慢时）。
 
+### 3.7 可选承载（v2 候选，不在 MVP-0）：`kcp` —— KCP over 不可靠 DataChannel
+
+**为什么**：浏览器只能走 WebRTC DataChannel，默认 reliable+ordered 的 SCTP 在丢包链路上有 1 s 最小 RTO 与队头阻塞（p2ptun architecture §1.2 实测 15–30 Mbps）。把 DataChannel 配成 `{ordered:false, maxRetransmits:0}`（类 UDP）再在上面跑 KCP（快速重传、可调 nodelay），是浏览器端唯一能拿到「低延迟重传」的路子。节点↔节点仍用 `quic`，**不要**用 KCP 替换 QUIC。
+
+**接入点（零契约改动）**：新增 `net/transport_kcp.go`，注册为第 4 个 `net.Transport`：`Proto = "kcp"`。KCP 产出的是一条可靠有序字节流 → 仍套 9 字节帧复用（`mux.go`）→ `net.Session` 与 4 个 RPC 方法不变。
+
+**4 步对接（classic 握手照旧，只换字节管）**：
+1. 数据通道：`pc.createDataChannel("kcp", {ordered:false, maxRetransmits:0})` —— 我们的零依赖 SDK 直接调原生 `RTCPeerConnection`，**不经过 PeerJS 库**，所以没有 `peer.connect` / `serialization` 这些选项，也没有 PeerJS 版本差异的坑；建好后断言 `dc.ordered === false && dc.maxRetransmits === 0`。
+2. KCP 实例：每会话 1 个（浏览器端 WASM 或纯 JS 移植；Go 侧用 `xtaci/kcp-go` 的 `NewKCP(conv, output)`）；`output` → `if dc.bufferedAmount < 256<<10 { dc.send(seg) }`（超了先不发，KCP 超时重传）；`dc.onmessage` → `ikcp_input`。
+3. 时钟：`setInterval(10ms)` 跑 `ikcp_update(now)` + `ikcp_flush`，放 **Web Worker**（后台标签页主线程计时器会被降频到 1 s 甚至冻结）；`ikcp_recv` 出的字节喂给 9 字节 mux；主线程用 `dc.bufferedAmountLowThreshold` 恢复发送。
+4. 参数：`ikcp_setmtu(1100)`（KCP 头 24 B 计入；给 SCTP→DTLS→UDP/IP 留余量，别用 1400）；`nodelay(1, 10, 2, 1)` 起步；窗口按实测调。
+
+**已知坑**：
+- 单 KCP 是一条有序流 → 复用在上面的多条 stream 之间仍有 HOL（大文件重传会卡住同会话的 `ping`）；接受就 1 实例，不接受就 per-stream KCP 实例（按 streamID 分流）。
+- 不可靠 DataChannel 的 SCTP 仍有自己的拥塞控制与缓冲，实测前别假定 KCP nodelay 一定更快。
+- Safari / 老浏览器的 `maxRetransmits:0` 需 feature-detect：建 channel 失败或 `dc.maxRetransmits !== 0` → 回退 `classic`。
+- 外部资料里的 `serialization:'raw'` 不是 PeerJS 标准值（标准是 `'binary' | 'binary-utf8' | 'json' | 'none'`）；我们不用 PeerJS 库，无此问题。
+
+**转正判据（先 spike 实测再决定）**：1% / 3% 丢包、50 ms RTT 下对比 `classic`（reliable DC）与 `kcp` 的 100 MiB 吞吐与 p95 延迟；`kcp` 吞吐 ≥ 2× 且 p95 不劣才转正。转正后：`hello.caps` 加 `"transport:kcp"`，浏览器默认先试 `kcp` 回落 `classic`，CLI 用 `--proto kcp`。
+
 ---
 
 ## 4. `identity`（L1）
