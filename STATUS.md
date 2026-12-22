@@ -1,5 +1,5 @@
-# Lane A · net + identity — STATUS
-分支 `1214-net`（`1214/net` 与主干 `1214` git ref 前缀冲突，建不出来）；基于 origin/1214 @ 5e44490。
-完成：identity/（key/token/invite/gate + 20 测试）；net/（peerjs/ice/mux/link/session/quic/hy2/netfix + 合约测试 + README）。
-阻塞：[api-change] go.mod 缺外部依赖（websocket、pion ice/stun/webrtc、quic-go、hysteria core/v2）且 go 指令需 ≥1.26.0 → 本分支 CI build 红，待 Integrator 合 go.mod+go.sum 后 rebase 转绿。
-未验证：hy2 合约测试（CI 上首跑）；本地禁 build/test，正确性只由 CI 判定。
+# STATUS · 1214 合流（MVP-0）
+- 已合入：Lane A net+identity（#451）、B blob+library（#449）、C rpc+transfer（#452）、D api+console（#450）、E web sdk+panel（#453）。
+- 依赖：go.mod/go.sum 已由 Integrator 落库（go 1.26.0；modernc.org/sqlite、pion ice/stun/webrtc、quic-go、hysteria core/v2、gorilla/websocket）。
+- 待办：cmd/p2pdrive 接线（api/rpc/transfer/blob/library/identity/net adapters）、e2e 三条黄金从 PENDING 换真断言、rpc/api 的 [api-change] 端口类型对齐。
+- 说明：lane 分支命名由 `1214/<lane>` 改为 `1214-<lane>`（GitHub ref 不能与分支 `1214` 并存）；CI 由 PR pull_request 触发。
