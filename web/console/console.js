@@ -526,16 +526,38 @@ async function startApp() {
   await showTab(initial);
 }
 
-async function boot() {
+// takeURLToken reads a one-shot login token from the URL fragment
+// (/ #token=<adminToken>) or the legacy ?token= query, then removes it from
+// the address bar before any network request. A fragment never reaches the
+// server in the request line or Referer, so it is the preferred form.
+function takeURLToken() {
+  let token = '';
+  const rawHash = location.hash.replace(/^#/, '');
+  if (rawHash) {
+    const hp = new URLSearchParams(rawHash);
+    if (hp.has('token')) {
+      token = hp.get('token') || '';
+      hp.delete('token');
+      const rest = hp.toString();
+      history.replaceState(null, '', `${location.pathname}${location.search}${rest ? `#${rest}` : ''}`);
+    }
+  }
   const params = new URLSearchParams(location.search);
-  const queryToken = params.get('token') || '';
+  if (params.has('token')) {
+    if (!token) token = params.get('token') || '';
+    params.delete('token');
+    const q = params.toString();
+    history.replaceState(null, '', `${location.pathname}${q ? `?${q}` : ''}${location.hash}`);
+  }
+  return token;
+}
+
+async function boot() {
+  const urlToken = takeURLToken();
   let loginError = '';
-  if (queryToken) {
+  if (urlToken) {
     try {
-      await fetchJSON('/__web/login', { method: 'POST', json: { token: queryToken } });
-      params.delete('token');
-      const q = params.toString();
-      history.replaceState(null, '', `${location.pathname}${q ? `?${q}` : ''}${location.hash}`);
+      await fetchJSON('/__web/login', { method: 'POST', json: { token: urlToken } });
     } catch (err) {
       loginError = 'URL 中的 token 无效或已失效';
     }

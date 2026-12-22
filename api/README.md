@@ -11,7 +11,7 @@
 - 事件：`Hub`（`NewHub` / `Subscribe` / `Publish`，非阻塞，满则丢）；`Deps.Hub` 或 `Server.Hub()`
 - 鉴权：`Token!=""` → `Authorization: Bearer` 或 `?token=`（常量时间比较；`?token=` 成功一次后下发 `pd_admin` cookie，
   供管理台子资源/同源 fetch 复用）；`Token==""` → 仅回环 RemoteAddr，否则 403
-- 管理台登录：管理台页面 `/` 本身不要求鉴权（这样设置 token 时浏览器能先打开登录框），登录调用 `POST /__web/login` 验证后下发 HttpOnly + SameSite=Strict 的 `pd_admin` cookie；所有 `/api/*` 仍由上面的鉴权保护
+- 管理台登录：管理台页面 `/` 本身不要求鉴权（这样设置 token 时浏览器能先打开登录框），登录调用 `POST /__web/login` 验证后下发 HttpOnly + SameSite=Strict 的 `pd_admin` cookie；管理台支持 `/#token=<admin-token>`（fragment 不发送到服务端，读取后立即从地址栏移除）以及兼容的 `?token=`；所有 `/api/*` 仍由上面的鉴权保护
 
 ## 路由
 - `GET /api/node` · `POST /api/ingest`（raw body + `?collection=&path=`；或 `Content-Type: application/json` 的 `{localPath,collection?,path?}`）
