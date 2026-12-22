@@ -11,6 +11,11 @@
 - 浏览器 ↔ native classic 互通：`web/sdk` 使用 `ctl` DataChannel label 并发送 `{"type":"init","proto":"classic"}` 握手；`net` listener 接受任意 label 的首条通道。
 - `docs/cli.md`：补充 `ingest` / `share` / `token` 概念说明，以及 `serve` / `id` / `ingest` / `share` / `token` / `ls` / `pull` 全部子命令与参数教程。
 
+### Changed
+
+- `p2pdrive ingest` 默认改为原地引用（`PutRef`，不复制字节、不写入 `blobs/`），输出带 `mode=ref`；新增 `--copy` 显式复制进 CAS（输出 `mode=copy`），`--ref` 保留兼容（默认 true，`--ref=false` 等价 `--copy`）。
+- 本地 API `POST /api/ingest` 的 JSON `localPath` 模式改为 `Store.PutRef` 原地引用；原始字节流上传模式仍走 `Store.Put`（必须落盘保存字节）。
+
 ### Verification
 
 - GitHub Actions `ci` run `51123233065`（commit `8efbdaf`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿（`go` 含新增 CLI 接线及 `cli_test.go` 用例）。

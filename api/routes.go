@@ -9,7 +9,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -245,30 +244,11 @@ func (s *Server) ingestLocal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, core.E(core.ErrBadRequest, "localPath is required"))
 		return
 	}
-	f, err := os.Open(req.LocalPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeError(w, core.E(core.ErrNotFound, "localPath: %v", err))
-			return
-		}
-		writeError(w, core.E(core.ErrBadRequest, "localPath: %v", err))
-		return
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		writeError(w, core.E(core.ErrBadRequest, "localPath: %v", err))
-		return
-	}
-	if st.IsDir() {
-		writeError(w, core.E(core.ErrBadRequest, "localPath is a directory"))
-		return
-	}
 	path := req.Path
 	if path == "" {
 		path = filepath.Base(req.LocalPath)
 	}
-	sha, size, err := s.deps.Store.Put(f)
+	sha, size, err := s.deps.Store.PutRef(req.LocalPath, filepath.Base(req.LocalPath))
 	if err != nil {
 		writeError(w, err)
 		return

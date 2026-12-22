@@ -76,6 +76,53 @@ func TestCoreCommands(t *testing.T) {
 	}
 }
 
+func countBlobFiles(t *testing.T, root string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			n++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	return n
+}
+
+func TestIngestDefaultsToInPlaceRef(t *testing.T) {
+	tmp := t.TempDir()
+	storage := filepath.Join(tmp, "store")
+	src := filepath.Join(tmp, "movie.bin")
+	if err := os.WriteFile(src, []byte("keep me in place"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run([]string{"ingest", src, "--storage", storage, "--collection", "media", "--path", "movies/movie.bin"}); got != exitOK {
+		t.Fatalf("default ingest exit=%d, want %d", got, exitOK)
+	}
+	if n := countBlobFiles(t, filepath.Join(storage, "blobs")); n != 0 {
+		t.Fatalf("default ingest created %d blob file(s), want 0 (in-place ref)", n)
+	}
+	if _, err := os.Stat(src); err != nil {
+		t.Fatalf("source file missing after default ingest: %v", err)
+	}
+
+	copySrc := filepath.Join(tmp, "copy.bin")
+	if err := os.WriteFile(copySrc, []byte("copy me into cas"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run([]string{"ingest", copySrc, "--storage", storage, "--collection", "media", "--path", "movies/copy.bin", "--copy"}); got != exitOK {
+		t.Fatalf("--copy ingest exit=%d, want %d", got, exitOK)
+	}
+	if n := countBlobFiles(t, filepath.Join(storage, "blobs")); n != 1 {
+		t.Fatalf("--copy ingest created %d blob file(s), want 1", n)
+	}
+}
+
 func TestDefaultStorage(t *testing.T) {
 	t.Setenv("P2PDRIVE_STORAGE", "/tmp/pd-test")
 	if got := defaultStorage(); got != "/tmp/pd-test" {

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,8 +26,9 @@ import (
 // ---- fakes implementing the api ports ----
 
 type fakeStore struct {
-	mu    sync.Mutex
-	blobs map[core.Hash][]byte
+	mu         sync.Mutex
+	blobs      map[core.Hash][]byte
+	putRefArgs []string
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{blobs: make(map[core.Hash][]byte)} }
@@ -40,6 +42,37 @@ func (f *fakeStore) Put(r io.Reader) (core.Hash, int64, error) {
 	h := core.Hash(hex.EncodeToString(sum[:]))
 	f.mu.Lock()
 	f.blobs[h] = b
+	f.mu.Unlock()
+	return h, int64(len(b)), nil
+}
+
+func (f *fakeStore) PutRef(filePath, _ string) (core.Hash, int64, error) {
+	f.mu.Lock()
+	f.putRefArgs = append(f.putRefArgs, filePath)
+	f.mu.Unlock()
+	file, err := os.Open(filePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0, core.E(core.ErrNotFound, "localPath: %v", err)
+		}
+		return "", 0, core.E(core.ErrBadRequest, "localPath: %v", err)
+	}
+	defer file.Close()
+	st, err := file.Stat()
+	if err != nil {
+		return "", 0, core.E(core.ErrBadRequest, "localPath: %v", err)
+	}
+	if !st.Mode().IsRegular() {
+		return "", 0, core.E(core.ErrBadRequest, "localPath is not a regular file")
+	}
+	b, err := io.ReadAll(file)
+	if err != nil {
+		return "", 0, err
+	}
+	sum := sha256.Sum256(b)
+	h := core.Hash(hex.EncodeToString(sum[:]))
+	f.mu.Lock()
+	f.blobs[h] = append([]byte(nil), b...)
 	f.mu.Unlock()
 	return h, int64(len(b)), nil
 }
@@ -528,6 +561,9 @@ func TestIngestLocalPath(t *testing.T) {
 	}
 	if len(c2.Entries) != 1 || c2.Entries[0].Path != "note.txt" {
 		t.Fatalf("collection c2 = %+v", c2)
+	}
+	if len(e.store.putRefArgs) != 2 {
+		t.Fatalf("localPath ingest used PutRef %d times, want 2", len(e.store.putRefArgs))
 	}
 }
 
