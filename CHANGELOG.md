@@ -4,13 +4,14 @@
 
 ### Added
 
-- `cmd/p2pdrive` 接线：`serve` 组装 key/gate/blob/library/transfer/net/rpc/api 并启动 P2P accept 与本地 API/console；`id`、`ingest`、`share set/show`、`token` 本地可用；`ls`、`pull` 走真实 `ParseInvite → net.Dial → rpc.Dial → share.get`，`ls --json` 输出 `{"snapshot": ...}`，`pull` 经 `transfer.Manager` 断点续传与整文件校验。
+- `cmd/p2pdrive` 接线：`serve` 组装 key/gate/blob/library/transfer/net/rpc/api 并启动 P2P accept 与本地 API/console；`id`、`ingest`、`token` 本地可用；`ls`、`pull` 走真实 `ParseInvite → net.Dial → rpc.Dial → share.get`，`ls --json` 输出 `{"snapshot": ...}`，`pull` 经 `transfer.Manager` 断点续传与整文件校验。
 - `cmd/p2pdrive/adapters.go`：`rpcStore` / `rpcGate` / `apiLibrary` / `apiTransfer` 端口适配，`peerRegistry` + `apiPeerResolver` 让 `POST /api/transfers` 可经 active rpc.Client 拉取远端 blob。
 - `blob` 外部引用：单表 `blob` 增加 `ext_path` / `ext_mtime`；新增 `Store.PutRef(filePath, name)`（流式 sha256 + 规范绝对路径登记，不复制进 `blobs/`）；`resolvePath`/`openResolved` 统一解析并校验外部文件 size/mtime，未登记/变更/缺失返回 `NOT_FOUND`；CAS 优先且保留普通 `Put` 行为。
 - `cmd/p2pdrive ingest --ref`：零拷贝登记外部文件，输出追加 `mode=ref`；CLI 在哈希前校验合集名与入口路径。
 - 浏览器 ↔ native classic 互通：`web/sdk` 使用 `ctl` DataChannel label 并发送 `{"type":"init","proto":"classic"}` 握手；`net` listener 接受任意 label 的首条通道。
-- `docs/cli.md`：补充 `ingest` / `share` / `token` 概念说明，以及 `serve` / `id` / `ingest` / `share` / `token` / `ls` / `pull` 全部子命令与参数教程。
+- `docs/cli.md`：补充 `ingest` / `token` 概念说明，以及 `serve` / `id` / `ingest` / `token` / `ls` / `pull` 全部子命令与参数教程。
 - Web Console 内联预览：图片 / 视频 / 文本条目支持“预览”弹层；通过 `blob.open` 流读取，完整读取时校验 sha256 后用 `Blob URL` 显示图片/视频或在 `<pre>` 显示文本；文本超过 2 MiB 仅显示前缀，图片/视频超过 128 MiB / 1 GiB 时提示下载后查看；关闭预览会取消流并 revoke Blob URL。
+- Web Console 文件列表直接显示完整 `sha256`，点击 sha 文字即可复制完整值，去掉单独的“复制 sha”按钮。
 
 ### Changed
 

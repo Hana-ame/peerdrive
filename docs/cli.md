@@ -262,6 +262,7 @@ p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|cl
 ```bash
 p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download --proto quic
 # done 4294967296 bytes sha=ok
+# 保存到 ./download/media/movies/movie.mkv
 
 # 浏览器兼容（服务端 classic）
 p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download --proto classic
