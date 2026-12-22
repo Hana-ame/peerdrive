@@ -17,6 +17,7 @@
 - `p2pdrive ingest` 默认改为原地引用（`PutRef`，不复制字节、不写入 `blobs/`），输出带 `mode=ref`；新增 `--copy` 显式复制进 CAS（输出 `mode=copy`），`--ref` 保留兼容（默认 true，`--ref=false` 等价 `--copy`）。
 - 本地 API `POST /api/ingest` 的 JSON `localPath` 模式改为 `Store.PutRef` 原地引用；原始字节流上传模式仍走 `Store.Put`（必须落盘保存字节）。
 - `serve` / `token` / `id` 的 `--signal` 默认值改为公共 PeerJS `wss://0.peerjs.com`（`P2PDRIVE_SIGNAL` 可覆盖，`--signal ""` 可关闭）；`id` 新增 `--signal` 参数。
+- `p2pdrive pull` 落盘路径改为保留完整条目路径 `<collection>/<entrypath>`（例如 `--out ./dl` 保存 `media/files/sample.bin` 到 `./dl/media/files/sample.bin`），与 `ls` / 网页显示一致。
 
 ### Verification
 

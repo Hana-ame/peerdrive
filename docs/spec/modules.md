@@ -904,7 +904,7 @@ sess, _ := link.Dial(ctx, inv.NodeID, net.DialOptions{Signal: inv.Signal, Proto:
 cl, _ := rpc.Dial(ctx, sess, rpc.ClientOptions{Token: inv.Token})
 snap, _ := cl.ShareGet(ctx)
 entry, _ := transfer.FindEntry(snap, path)          // path = "collection/entrypath"
-dst, _ := library.SafeDest(outDir, entry.Path)
+dst, _ := library.SafeDest(outDir, path)             // 保留完整 collection/entrypath
 tm := transfer.NewManager(transfer.Options{Sources: []transfer.Source{transfer.PeerSource{cl}}})
 id, _ := tm.Save(ctx, path, entry, dst); tm.Wait(ctx, id)   // 进度打到 stderr
 ```

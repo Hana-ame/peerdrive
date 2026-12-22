@@ -148,7 +148,8 @@ func cmdPull(args []string) int {
 		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
 		return exitError
 	}
-	dst, err := library.SafeDest(*out, entry.Path)
+	// 落盘保留完整的 <collection>/<entrypath>，与 ls / 网页显示的条目路径一致。
+	dst, err := library.SafeDest(*out, path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
 		return exitError
