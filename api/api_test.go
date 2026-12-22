@@ -637,7 +637,7 @@ func TestDownloadCollectionEntry(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown collection status = %d, want 404", rec.Code)
 	}
-	if err := e.lib.AddEntry("broken", core.Entry{Path: "gone.bin", Sha: shaOf("gone"), Size: 4}); err != nil {
+	if _, err := e.lib.AddEntry("broken", core.Entry{Path: "gone.bin", Sha: shaOf("gone"), Size: 4}); err != nil {
 		t.Fatal(err)
 	}
 	rec = doJSON(t, h, http.MethodGet, "/api/collections/broken/download?path=gone.bin", "", loop, nil)
