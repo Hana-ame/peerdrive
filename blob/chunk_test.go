@@ -48,7 +48,7 @@ func TestPutMultiChunkManifestRangeAndSegments(t *testing.T) {
 			t.Fatalf("chunk %d sha mismatch", i)
 		}
 		off += c.N
-		rc, cerr := s.OpenChunk(sha, i)
+		_, rc, cerr := s.OpenChunk(sha, i)
 		if cerr != nil {
 			t.Fatalf("OpenChunk(%d): %v", i, cerr)
 		}
@@ -138,7 +138,7 @@ func TestPutRefMultiChunkZeroCopyAndDrift(t *testing.T) {
 		t.Fatalf("Manifest = %+v, %v", m, err)
 	}
 	for i, c := range m.Chunks {
-		rc, err := s.OpenChunk(sha, i)
+		_, rc, err := s.OpenChunk(sha, i)
 		if err != nil {
 			t.Fatalf("OpenChunk(%d): %v", i, err)
 		}
@@ -165,7 +165,7 @@ func TestPutRefMultiChunkZeroCopyAndDrift(t *testing.T) {
 	if _, err := s.ManifestPage(sha, 0, 0); core.CodeOf(err) != core.ErrNotFound {
 		t.Fatalf("ManifestPage after drift err = %v, want NOT_FOUND", err)
 	}
-	if rc, _, err := s.OpenChunk(sha, 0); core.CodeOf(err) != core.ErrNotFound {
+	if _, rc, err := s.OpenChunk(sha, 0); core.CodeOf(err) != core.ErrNotFound {
 		if rc != nil {
 			_ = rc.Close()
 		}
