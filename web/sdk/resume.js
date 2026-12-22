@@ -20,7 +20,7 @@ const RESUME_STORE = 'downloads'
 const RESUME_DB_VERSION = 1
 const PART_DIR = 'p2pdrive-parts'
 const IO_CHUNK = 1 << 20
-const BLOB_CHECKPOINT_BYTES = 1 << 20
+const BLOB_CHECKPOINT_BYTES = 256 * 1024
 
 const RESUME_WORKER_SRC = `
 let access = null;
@@ -895,7 +895,7 @@ export async function saveWithOpfsResume(opts = {}) {
           }
         }
         const now = Date.now()
-        const shouldStore = mode === 'chunk' || done - lastStoredDone >= BLOB_CHECKPOINT_BYTES || done === size || now - lastStoredAt >= 500
+        const shouldStore = mode === 'chunk' || done - lastStoredDone >= BLOB_CHECKPOINT_BYTES || done === size || now - lastStoredAt >= 250
         if (shouldStore) {
           rec.done = done
           rec.nextIndex = nextIndex
@@ -950,10 +950,20 @@ export async function saveWithOpfsResume(opts = {}) {
     }
   } catch (err) {
     closeReaders()
-    await closePart()
     const cleanup = finalVerifyFailed || (err && (err.name === 'AbortError' || err.code === ERR.ENTRY_CHANGED))
     if (cleanup && rec) {
+      await closePart()
       try { await discardResumeTask(env, rec) } catch {}
+    } else if (rec && (done > (Number(rec.done) || 0) || nextIndex > (Number(rec.nextIndex) || 0))) {
+      // 失败时把内存中已落盘到 .part 的最新进度写回记录（blob 模式平时会节流）。
+      rec.done = done
+      rec.nextIndex = nextIndex
+      rec.bitmap = bitmap
+      rec.updatedAt = Date.now()
+      try { await storePut(env, rec) } catch {}
+      await closePart()
+    } else {
+      await closePart()
     }
     throw err
   } finally {
