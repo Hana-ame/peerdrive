@@ -38,7 +38,7 @@ func cmdServe(args []string) int {
 	fs := newFlagSet("serve")
 	fs.StringVar(&f.storage, "storage", defaultStorage(), "storage directory")
 	fs.StringVar(&f.api, "api", envDefault("P2PDRIVE_API", "127.0.0.1:7460"), "local api listen address")
-	fs.StringVar(&f.signal, "signal", envDefault("P2PDRIVE_SIGNAL", ""), "signaling URL")
+	fs.StringVar(&f.signal, "signal", defaultSignal(), "signaling URL (empty disables signaling)")
 	fs.StringVar(&f.proto, "proto", envDefault("P2PDRIVE_PROTO", "quic"), "transport: quic|hy2|classic")
 	fs.IntVar(&f.bandwidth, "bandwidth", 0, "hy2 bandwidth in Mbps (required when -proto hy2)")
 	fs.StringVar(&f.listen, "listen", ":0", "UDP listen address")

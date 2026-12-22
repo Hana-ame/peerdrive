@@ -35,6 +35,14 @@ func defaultStorage() string {
 	return filepath.Join(home, ".p2pdrive")
 }
 
+// defaultSignalURL 是公共 PeerJS 信令地址（代码会补全 /peerjs?key=peerjs...）。
+const defaultSignalURL = "wss://0.peerjs.com"
+
+// defaultSignal 返回默认信令地址：$P2PDRIVE_SIGNAL 或公共 PeerJS。
+func defaultSignal() string {
+	return envDefault("P2PDRIVE_SIGNAL", defaultSignalURL)
+}
+
 // envDefault 返回 env $name，未设时回退 fallback（给 flag 默认值用）。
 func envDefault(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
@@ -150,6 +158,7 @@ func isBoolFlag(f *flag.Flag) bool {
 func cmdID(args []string) int {
 	fs := newFlagSet("id")
 	storage := fs.String("storage", defaultStorage(), "storage directory")
+	signal := fs.String("signal", defaultSignal(), "signaling URL for the invite uri (empty to omit)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
@@ -163,7 +172,7 @@ func cmdID(args []string) int {
 		return exitError
 	}
 	nodeID := key.NodeID()
-	inv := identity.Invite{NodeID: nodeID, Signal: envDefault("P2PDRIVE_SIGNAL", "")}
+	inv := identity.Invite{NodeID: nodeID, Signal: *signal}
 	fmt.Printf("nodeID: %s\ninvite: %s\n", nodeID, inv.String())
 	return exitOK
 }
@@ -278,7 +287,7 @@ func cmdToken(args []string) int {
 	storage := fs.String("storage", defaultStorage(), "storage directory")
 	scope := fs.String("scope", "", "share scope, e.g. colA or colA/dir")
 	ttl := fs.Duration("ttl", 24*time.Hour, "token lifetime (0 = never expires)")
-	signal := fs.String("signal", envDefault("P2PDRIVE_SIGNAL", ""), "signaling URL for the invite uri")
+	signal := fs.String("signal", defaultSignal(), "signaling URL for the invite uri (empty to omit)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}

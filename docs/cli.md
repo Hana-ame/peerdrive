@@ -42,7 +42,7 @@ p2pdrive serve [flags]
 |---|---|---|
 | `--storage DIR` | `$P2PDRIVE_STORAGE` 或 `~/.p2pdrive` | 节点存储目录，包含 `node.key`、`blob.db`、`blobs/`、`collections/`、`share.json` |
 | `--api ADDR` | `$P2PDRIVE_API` 或 `127.0.0.1:7460` | 本地 HTTP API 监听地址；默认仅回环 |
-| `--signal URL` | `$P2PDRIVE_SIGNAL` 或空 | PeerJS 兼容的 WebSocket 信令地址；空表示只支持直连（`quic`/`hy2`） |
+| `--signal URL` | `$P2PDRIVE_SIGNAL` 或 `wss://0.peerjs.com`（公共 PeerJS） | PeerJS 兼容的 WebSocket 信令地址；`--signal ""` 表示禁用信令，只支持直连（`quic`/`hy2`） |
 | `--proto NAME` | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议：`quic`（默认，CLI/native 推荐）、`hy2`（弱网，需配 `--bandwidth`）、`classic`（浏览器 WebRTC DataChannel 兼容） |
 | `--bandwidth N` | `0` | `hy2` 的带宽（Mbps）；`--proto hy2` 时必须 `> 0` |
 | `--listen ADDR` | `:0` | `quic`/`hy2` 的直连 UDP 监听地址；`classic` 不使用直连监听 |
@@ -55,18 +55,19 @@ p2pdrive serve [flags]
 
 - API 默认在 `http://127.0.0.1:7460`；若从仓库根目录启动且存在 `web/console/index.html`，会挂载 `/console/`。
 - 浏览器端（`web/panel/panel.html`）只能走 `classic`，所以给浏览器供文件的节点用 `p2pdrive serve --proto classic`；CLI 互传用默认 `quic`。
+- 默认信令是公共 PeerJS（`wss://0.peerjs.com`，客户端自动拼 `/peerjs?key=peerjs...`）；信令只交换连接信息，文件数据仍走 P2P。公共云无 SLA 且与他人共享，正式使用可 `--signal` 或 `P2PDRIVE_SIGNAL` 换自建 PeerServer；隐私敏感场景可用 `--signal ""` 关闭信令（仅直连）。
 - `serve` 收到 Ctrl+C 后优雅关闭。
 - API 的 `P2PDRIVE_PULL_PROTO` 环境变量可选，用于 `/api/transfers` 远端拉取默认协议（默认 `quic`）。
 
 ```bash
 # CLI 互传（quic）
-p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto quic
+p2pdrive serve --storage ./nodeA --proto quic
 
 # 浏览器客户端（classic）
-p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto classic --api 127.0.0.1:7460
+p2pdrive serve --storage ./nodeA --proto classic --api 127.0.0.1:7460
 
 # 弱网 hy2（显式指定带宽）
-p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto hy2 --bandwidth 50
+p2pdrive serve --storage ./nodeA --proto hy2 --bandwidth 50
 
 # 非回环 API（必须带 admin token）
 p2pdrive serve --storage ./nodeA --api 0.0.0.0:7460 --admin-token 'change-me'
@@ -77,14 +78,15 @@ p2pdrive serve --storage ./nodeA --api 0.0.0.0:7460 --admin-token 'change-me'
 ## 2. `p2pdrive id` —— 查看节点身份
 
 ```bash
-p2pdrive id [--storage DIR]
+p2pdrive id [--signal URL] [--storage DIR]
 ```
 
 - 首次运行会在 `<storage>/node.key` 创建 Ed25519 节点密钥。
-- 输出 `nodeID` 和一个不带 token 的邀请 URI；`s` 参数取自 `$P2PDRIVE_SIGNAL`（也可以不设，输出不含 `s`）。
+- 输出 `nodeID` 和一个不带 token 的邀请 URI；`s` 参数默认取公共 PeerJS（`$P2PDRIVE_SIGNAL` 可覆盖），`--signal ""` 可省略 `s`。
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
+| `--signal URL` | `$P2PDRIVE_SIGNAL` 或 `wss://0.peerjs.com` | 写入邀请 URI 的信令地址；`--signal ""` 表示不写 `s` |
 | `--storage DIR` | `$P2PDRIVE_STORAGE` 或 `~/.p2pdrive` | 节点存储目录 |
 
 ```bash
@@ -192,7 +194,7 @@ p2pdrive token --scope <scope> [--ttl DURATION] [--signal URL] [--storage DIR]
 |---|---|---|---|
 | `--scope SCOPE` | 是 | — | 远程可见范围：`col`、`col/prefix` 或 `all`；例如 `media`、`media/movies` |
 | `--ttl DURATION` | 否 | `24h` | Go duration 语法（`30m`、`24h`、`168h`）；`0`（或负值）表示永不过期 |
-| `--signal URL` | 否 | `$P2PDRIVE_SIGNAL` 或空 | 写入邀请 URI 的 `s` 参数；也可在远端用 `--signal` 覆盖 |
+| `--signal URL` | 否 | `$P2PDRIVE_SIGNAL` 或 `wss://0.peerjs.com`（公共 PeerJS） | 写入邀请 URI 的 `s` 参数；`--signal ""` 省略 `s`；也可在远端用 `--signal` 覆盖 |
 | `--storage DIR` | 否 | 通用默认值 | 节点存储目录（决定使用哪把 `node.key`） |
 
 输出：
@@ -212,13 +214,13 @@ invite: p2pdrive://<nodeID>?s=<signal>&t=<token>
 
 ```bash
 # 整个 media 合集，24 小时有效
-p2pdrive token --storage ./nodeA --scope media --ttl 24h --signal wss://your-peerjs
+p2pdrive token --storage ./nodeA --scope media --ttl 24h
 
 # 只分享 media/movies 子目录，7 天有效
-p2pdrive token --storage ./nodeA --scope media/movies --ttl 168h --signal wss://your-peerjs
+p2pdrive token --storage ./nodeA --scope media/movies --ttl 168h
 
 # 永不过期（仅适合可信环境）
-p2pdrive token --storage ./nodeA --scope all --ttl 0 --signal wss://your-peerjs
+p2pdrive token --storage ./nodeA --scope all --ttl 0
 ```
 
 ---
@@ -314,7 +316,7 @@ p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download
 |---|---|---|
 | `P2PDRIVE_STORAGE` | `serve/id/ingest/share/token` | 默认 storage 目录 |
 | `P2PDRIVE_API` | `serve` | 默认 API 监听地址 |
-| `P2PDRIVE_SIGNAL` | `serve/token/id` | 默认信令地址（`id` 也用它生成 invite） |
+| `P2PDRIVE_SIGNAL` | `serve/token/id` | 覆盖默认信令地址（默认 `wss://0.peerjs.com`，公共 PeerJS） |
 | `P2PDRIVE_PROTO` | `serve/ls/pull` | 默认传输协议 |
 | `P2PDRIVE_SECRET` | `serve` | 节点级 PSK |
 | `P2PDRIVE_ADMIN_TOKEN` | `serve` | API 管理员 token |
@@ -324,12 +326,12 @@ p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download
 
 ```bash
 # 终端 1：节点 A 启动（CLI 互传用 quic；若给浏览器用 classic）
-p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto quic
+p2pdrive serve --storage ./nodeA --proto quic
 
 # 终端 2：节点 A 入库、设共享范围、签发邀请
 p2pdrive ingest ./movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv
 p2pdrive share set --storage ./nodeA media
-INVITE="$(p2pdrive token --storage ./nodeA --scope media --ttl 24h --signal wss://your-peerjs | sed -n 's/^invite: //p')"
+INVITE="$(p2pdrive token --storage ./nodeA --scope media --ttl 24h | sed -n 's/^invite: //p')"
 
 # 节点 B：查看并拉取
 p2pdrive ls "$INVITE" --proto quic
@@ -340,11 +342,11 @@ p2pdrive pull "$INVITE" media/movies/movie.mkv --out ./download --proto quic
 
 ```bash
 # 节点 A 用 classic 监听，浏览器 panel 只能走 classic
-p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto classic --api 127.0.0.1:7460
+p2pdrive serve --storage ./nodeA --proto classic --api 127.0.0.1:7460
 
 p2pdrive ingest ./photo.jpg --storage ./nodeA --collection pics --path 2026/photo.jpg
 p2pdrive share set --storage ./nodeA pics
-p2pdrive token --storage ./nodeA --scope pics --ttl 2h --signal wss://your-peerjs
+p2pdrive token --storage ./nodeA --scope pics --ttl 2h
 # 把 invite URI 给 web/panel/panel.html（或通过 /console/ 生成的 invite）
 ```
 
