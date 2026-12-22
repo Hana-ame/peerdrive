@@ -4,8 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -35,107 +33,6 @@ func parseRoot(root string) (rootSpec, error) {
 		}
 	}
 	return rootSpec{col: col, prefix: prefix}, nil
-}
-
-func (l *Library) setScope(s Scope) error {
-	roots := make([]string, 0, len(s.Roots))
-	seen := make(map[string]struct{}, len(s.Roots))
-	for _, r := range s.Roots {
-		spec, err := parseRoot(r)
-		if err != nil {
-			return err
-		}
-		if _, dup := seen[r]; dup {
-			continue
-		}
-		seen[r] = struct{}{}
-		if _, err := l.readCollection(spec.col); err != nil {
-			if core.CodeOf(err) == core.ErrNotFound {
-				return core.E(core.ErrNotFound, "library: scope collection %q not found", spec.col)
-			}
-			return err
-		}
-		roots = append(roots, r)
-	}
-	data, err := json.MarshalIndent(Scope{Roots: roots}, "", "  ")
-	if err != nil {
-		return core.E(core.ErrInternal, "library: marshal share: %v", err)
-	}
-	data = append(data, '\n')
-	sharePath := filepath.Join(l.dir, "share.json")
-	return withLock(l.dir, func() error { return writeFileAtomic(sharePath, data) })
-}
-
-func (l *Library) readScope() Scope {
-	b, err := os.ReadFile(filepath.Join(l.dir, "share.json"))
-	if err != nil {
-		return Scope{Roots: []string{}}
-	}
-	var s Scope
-	if err := json.Unmarshal(b, &s); err != nil {
-		return Scope{Roots: []string{}}
-	}
-	if s.Roots == nil {
-		s.Roots = []string{}
-	}
-	return s
-}
-
-func sortedCopy(in []string) []string {
-	out := make([]string, len(in))
-	copy(out, in)
-	sort.Strings(out)
-	return out
-}
-
-func (l *Library) snapshot() core.ShareSnapshot {
-	roots := l.readScope().Roots
-	label := strings.Join(sortedCopy(roots), ",")
-	return l.buildSnapshot(label, roots)
-}
-
-// buildSnapshot 合并多个 root：同合集多个 prefix 的 entries 取并集并按 Path 去重；
-// 空合集不出现；Collections 按 Name、entries 按 Path 排序。
-func (l *Library) buildSnapshot(label string, roots []string) core.ShareSnapshot {
-	prefixes := make(map[string][]string)
-	for _, r := range roots {
-		spec, err := parseRoot(r)
-		if err != nil {
-			continue
-		}
-		prefixes[spec.col] = append(prefixes[spec.col], spec.prefix)
-	}
-	names := make([]string, 0, len(prefixes))
-	for name := range prefixes {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	cols := make([]core.Collection, 0, len(names))
-	for _, name := range names {
-		c, err := l.readCollection(name)
-		if err != nil {
-			continue
-		}
-		entries := make([]core.Entry, 0, len(c.Entries))
-		seen := make(map[string]struct{}, len(c.Entries))
-		for _, e := range c.Entries {
-			if !matchAny(e.Path, prefixes[name]) {
-				continue
-			}
-			if _, dup := seen[e.Path]; dup {
-				continue
-			}
-			seen[e.Path] = struct{}{}
-			entries = append(entries, e)
-		}
-		if len(entries) == 0 {
-			continue
-		}
-		sortEntries(entries)
-		cols = append(cols, core.Collection{Name: name, Entries: entries})
-	}
-	sort.Slice(cols, func(i, j int) bool { return cols[i].Name < cols[j].Name })
-	return core.ShareSnapshot{Version: snapshotVersion(label, cols), Collections: cols}
 }
 
 func (l *Library) snapshotFor(scope string) (core.ShareSnapshot, error) {
@@ -177,15 +74,6 @@ func (l *Library) snapshotFor(scope string) (core.ShareSnapshot, error) {
 		cols = append(cols, core.Collection{Name: c.Name, Entries: entries})
 	}
 	return core.ShareSnapshot{Version: snapshotVersion(scope, cols), Collections: cols}, nil
-}
-
-func matchAny(path string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if matchPrefix(path, p) {
-			return true
-		}
-	}
-	return false
 }
 
 // matchPrefix 按路径边界匹配：prefix "dir" 命中 "dir" 与 "dir/..."，不命中 "dir2"。

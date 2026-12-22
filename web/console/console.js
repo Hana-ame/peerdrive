@@ -63,7 +63,6 @@ function showTab(name) {
   for (const b of tabs) b.classList.toggle('active', b.dataset.tab === name);
   for (const sec of document.querySelectorAll('.screen')) sec.classList.toggle('active', sec.id === `screen-${name}`);
   if (name === 'collections') loadCollections();
-  if (name === 'share') loadShare();
   if (name === 'transfers') loadTransfers();
   if (name === 'node') loadNode();
 }
@@ -148,27 +147,6 @@ document.getElementById('upload-form').addEventListener('submit', async (ev) => 
 });
 
 // ---- screen 2: share ----
-
-const shareRoots = document.getElementById('share-roots');
-const shareSnapshot = document.getElementById('share-snapshot');
-
-async function loadShare() {
-  try {
-    const data = await api('/api/share');
-    shareRoots.value = ((data && data.roots) || []).join('\n');
-  } catch (err) { fail(err); }
-}
-
-document.getElementById('share-save').addEventListener('click', async () => {
-  const roots = shareRoots.value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
-  try {
-    const data = await api('/api/share', { method: 'PUT', json: { roots } });
-    const snap = (data && data.snapshot) || {};
-    const names = ((snap.collections) || []).map((c) => `${c.name}(${(c.entries || []).length})`).join(', ');
-    shareSnapshot.textContent = `version ${snap.version || '-'} · ${names || '空'}`;
-    toast('共享范围已保存');
-  } catch (err) { fail(err); }
-});
 
 document.getElementById('token-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -264,7 +242,6 @@ async function loadNode() {
     document.getElementById('node-signal').textContent = n.signal || '(无)';
     document.getElementById('node-direct').textContent = n.directAddr || '(自动)';
     document.getElementById('node-secret').textContent = n.secretSet ? '已设置' : '未设置';
-    document.getElementById('node-roots').textContent = ((n.share && n.share.roots) || []).join(', ') || '(未共享)';
     document.getElementById('node-invite').value = n.invite || '';
   } catch (err) { fail(err); }
 }

@@ -1,23 +1,18 @@
-// Package library 管理合集（collections）与共享范围，并把 scope 解析为带版本号的 ShareSnapshot。
+// Package library 管理合集（collections），并把 scope 解析为带版本号的 ShareSnapshot。
 //
-// 存储：<dir>/collections/<name>.json 与 <dir>/share.json；不做内存缓存（每次调用读盘），
+// 存储：<dir>/collections/<name>.json；不做内存缓存（每次调用读盘），
 // 写入一律 tmp + rename，读改写用 withLock（unix flock / windows LockFileEx）串行化。
 // 对外只经本文件（api.go）暴露接口；不管字节、不管传输。
 package library
 
 import "github.com/Hana-ame/peerdrive/core"
 
-// Scope 是当前共享范围：每项为 "colA" 或 "colA/dir/sub"。
-type Scope struct {
-	Roots []string `json:"roots"`
-}
-
-// Library 是 dir 下的合集目录 + share.json。
+// Library 是 dir 下的合集目录。
 type Library struct {
 	dir string
 }
 
-// Open 打开（不存在则创建）dir：<dir>/collections/ 与 <dir>/share.json。
+// Open 打开（不存在则创建）dir：<dir>/collections/。
 func Open(dir string) (*Library, error) { return openLibrary(dir) }
 
 // PutCollection 全量替换合集：校验 name / 路径 / 重复 / sha / size，entries 按 Path 排序后原子写入。
@@ -38,15 +33,6 @@ func (l *Library) ListCollections() ([]core.Collection, error) { return l.listCo
 
 // DeleteCollection 删除合集；不存在返回 NOT_FOUND。
 func (l *Library) DeleteCollection(name string) error { return l.deleteCollection(name) }
-
-// SetScope 校验 roots（"col" 或 "col/prefix"，合集必须存在）并原子写入 share.json。
-func (l *Library) SetScope(s Scope) error { return l.setScope(s) }
-
-// Scope 读当前共享范围；share.json 不存在或损坏时返回空 Roots（非 nil）。
-func (l *Library) Scope() Scope { return l.readScope() }
-
-// Snapshot 按当前 Scope() 过滤出的共享快照（多 root 合并、按 Path 去重）。
-func (l *Library) Snapshot() core.ShareSnapshot { return l.snapshot() }
 
 // SnapshotFor 返回某个 scope 的共享快照：""/"all" = 全量；"col[/prefix]" = 过滤后（prefix 按路径边界匹配）。
 func (l *Library) SnapshotFor(scope string) (core.ShareSnapshot, error) {

@@ -11,7 +11,7 @@
     <h1>p2pdrive console</h1>
     <nav id="tabs">
       <button type="button" data-tab="collections" class="active">合集</button>
-      <button type="button" data-tab="share">共享</button>
+      <button type="button" data-tab="share">分享</button>
       <button type="button" data-tab="transfers">传输</button>
       <button type="button" data-tab="node">节点</button>
     </nav>
@@ -39,22 +39,11 @@
       </div>
     </section>
 
-    <!-- 2. 共享：roots + 发 token + 复制 invite -->
+    <!-- 2. 分享：发 token + 复制 invite -->
     <section id="screen-share" class="screen">
       <div class="card">
-        <div class="card-head">
-          <h2>共享范围（roots）</h2>
-          <button type="button" data-refresh="share">刷新</button>
-        </div>
-        <p class="muted">每行一个 root，如 <code>colA</code> 或 <code>colA/dir/sub</code>。</p>
-        <textarea id="share-roots" rows="4" placeholder="colA"></textarea>
-        <div class="row">
-          <button type="button" id="share-save" class="primary">保存共享范围</button>
-          <span id="share-snapshot" class="muted"></span>
-        </div>
-      </div>
-      <div class="card">
         <h2>签发 share token</h2>
+        <p class="muted">scope 直接写入 token，决定远端可见范围：<code>colA</code>、<code>colA/dir</code> 或 <code>all</code>。</p>
         <form id="token-form" class="row">
           <label>scope <input id="token-scope" placeholder="colA 或 colA/dir（留空 = all）" autocomplete="off"></label>
           <label>有效期（秒，0 = 永不过期） <input id="token-ttl" type="number" min="0" value="3600"></label>
@@ -106,7 +95,6 @@
           <dt>signal</dt><dd id="node-signal">-</dd>
           <dt>directAddr</dt><dd id="node-direct">-</dd>
           <dt>secret</dt><dd id="node-secret">-</dd>
-          <dt>shared roots</dt><dd id="node-roots">-</dd>
         </dl>
         <label>本节点 invite <span class="row"><input id="node-invite" class="grow mono" readonly><button type="button" data-copy="node-invite">复制</button></span></label>
       </div>

@@ -45,17 +45,8 @@ func (g rpcGate) AdmitHello(offerMeta, token string) (rpc.Caller, error) {
 
 // ---- api 端口适配 ----
 
-// apiLibrary 把 library.Library 的 Scope 类型换成 api.Scope，并转发 package 级 SafeDest。
+// apiLibrary 把 library 的 SafeDest 转发给 api 端口。
 type apiLibrary struct{ *library.Library }
-
-func (l apiLibrary) SetScope(s api.Scope) error {
-	return l.Library.SetScope(library.Scope{Roots: s.Roots})
-}
-
-func (l apiLibrary) Scope() api.Scope {
-	sc := l.Library.Scope()
-	return api.Scope{Roots: sc.Roots}
-}
 
 func (l apiLibrary) SafeDest(outDir, entryPath string) (string, error) {
 	return library.SafeDest(outDir, entryPath)

@@ -36,17 +36,16 @@ golden_list() {
   # 接好后要跑的真实链路（modules.md §10 / §11）：
   #   "$BIN" serve --storage "$WORK/a" --api 127.0.0.1:0 ... &
   #   "$BIN" ingest "$WORK/file.bin" --storage "$WORK/a" --collection colA --path a.bin
-  #   "$BIN" share set --storage "$WORK/a" colA
   #   INVITE="$("$BIN" token --storage "$WORK/a" --scope colA --ttl 1h ...)"
   #   "$BIN" ls "$INVITE" --json | grep '"snapshot"'
-  echo "PENDING: p2pdrive serve/ingest/share/token/ls 还没接线（D1）"
+  echo "PENDING: p2pdrive serve/ingest/token/ls 还没接线（D1）"
   PENDING=$((PENDING + 1))
 }
 
 golden_pull() {
   echo "== golden 2/3: Pull（.part 续传 + sha 校验）=="
   # 接好后要跑的真实链路：
-  #   造 256 MiB 文件（E2E_PULL_MB 可调）→ serve/ingest/share/token →
+  #   造 256 MiB 文件（E2E_PULL_MB 可调）→ serve/ingest/token →
   #   pull 一半杀掉 → 再 pull 续传 → cmp 源文件与落盘文件。
   echo "PENDING: p2pdrive pull 还没接线（D3）"
   PENDING=$((PENDING + 1))

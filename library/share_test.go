@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -281,131 +282,12 @@ func TestAllows(t *testing.T) {
 	}
 }
 
-func TestSetScopeAndSnapshot(t *testing.T) {
+func TestOpenDoesNotCreateShareJSON(t *testing.T) {
 	dir := t.TempDir()
-	l, err := library.Open(dir)
-	if err != nil {
+	if _, err := library.Open(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.PutCollection(core.Collection{Name: "colA", Entries: []core.Entry{
-		mkEntry("dir/a.txt", 1, 1),
-		mkEntry("dir/b.txt", 2, 2),
-		mkEntry("dir/sub/c.txt", 3, 3),
-		mkEntry("dir2/d.txt", 4, 4),
-		mkEntry("other.txt", 5, 5),
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.PutCollection(core.Collection{Name: "colB", Entries: []core.Entry{mkEntry("x.txt", 6, 6)}}); err != nil {
-		t.Fatal(err)
-	}
-
-	// 初始 scope：空，Snapshot 为空。
-	if s := l.Scope(); s.Roots == nil || len(s.Roots) != 0 {
-		t.Fatalf("default Scope = %#v, want non-nil empty roots", s)
-	}
-	empty := l.Snapshot()
-	if empty.Collections == nil || len(empty.Collections) != 0 || len(empty.Version) != 16 {
-		t.Fatalf("empty Snapshot = %+v", empty)
-	}
-
-	if err := l.SetScope(library.Scope{Roots: []string{"colA/dir", "colB"}}); err != nil {
-		t.Fatalf("SetScope: %v", err)
-	}
-	if got := l.Scope().Roots; !reflect.DeepEqual(got, []string{"colA/dir", "colB"}) {
-		t.Fatalf("Scope roots = %v", got)
-	}
-	// share.json 落在盘上。
-	b, err := os.ReadFile(filepath.Join(dir, "share.json"))
-	if err != nil {
-		t.Fatalf("read share.json: %v", err)
-	}
-	var sc library.Scope
-	if err := json.Unmarshal(b, &sc); err != nil || !reflect.DeepEqual(sc.Roots, []string{"colA/dir", "colB"}) {
-		t.Fatalf("share.json = %s (%v)", b, err)
-	}
-	snap := l.Snapshot()
-	if len(snap.Collections) != 2 {
-		t.Fatalf("Snapshot collections = %d, want 2", len(snap.Collections))
-	}
-	if snap.Collections[0].Name != "colA" || snap.Collections[1].Name != "colB" {
-		t.Fatalf("Snapshot collection order = %s,%s", snap.Collections[0].Name, snap.Collections[1].Name)
-	}
-	if got := pathsOf(snap.Collections[0]); !reflect.DeepEqual(got, []string{"dir/a.txt", "dir/b.txt", "dir/sub/c.txt"}) {
-		t.Fatalf("Snapshot colA paths = %v", got)
-	}
-	if want := wantVersion("colA/dir,colB", snap.Collections); snap.Version != want {
-		t.Fatalf("Snapshot version = %q, want %q", snap.Version, want)
-	}
-	if !l.Allows("colA/dir", mkEntry("dir/a.txt", 1, 1).Sha) {
-		t.Fatal("Allows(colA/dir) false after SetScope")
-	}
-
-	// 多 root 指向同一合集：并集 + 按 Path 去重。
-	if err := l.SetScope(library.Scope{Roots: []string{"colA/dir", "colA/dir/sub", "colA/other.txt"}}); err != nil {
-		t.Fatalf("SetScope multi: %v", err)
-	}
-	snap = l.Snapshot()
-	if len(snap.Collections) != 1 || snap.Collections[0].Name != "colA" {
-		t.Fatalf("multi-root Snapshot = %+v", snap)
-	}
-	if got := pathsOf(snap.Collections[0]); !reflect.DeepEqual(got, []string{
-		"dir/a.txt", "dir/b.txt", "dir/sub/c.txt", "other.txt",
-	}) {
-		t.Fatalf("multi-root colA paths = %v (want union, dedup, no dir2)", got)
-	}
-	if want := wantVersion("colA/dir,colA/dir/sub,colA/other.txt", snap.Collections); snap.Version != want {
-		t.Fatalf("multi-root version = %q, want %q", snap.Version, want)
-	}
-
-	// 重复 root 去重。
-	if err := l.SetScope(library.Scope{Roots: []string{"colB", "colB"}}); err != nil {
-		t.Fatalf("SetScope dup: %v", err)
-	}
-	if got := l.Scope().Roots; !reflect.DeepEqual(got, []string{"colB"}) {
-		t.Fatalf("dedup roots = %v", got)
-	}
-
-	// 非法 SetScope 不改变已有 scope。
-	before := l.Scope()
-	invalid := []struct {
-		roots []string
-		code  core.ErrCode
-	}{
-		{[]string{"nope"}, core.ErrNotFound},
-		{[]string{"colB", "nope"}, core.ErrNotFound},
-		{[]string{"bad name"}, core.ErrBadRequest},
-		{[]string{"colA/"}, core.ErrBadRequest},
-		{[]string{""}, core.ErrBadRequest},
-		{[]string{"colA/../x"}, core.ErrBadRequest},
-	}
-	for _, tc := range invalid {
-		err := l.SetScope(library.Scope{Roots: tc.roots})
-		if core.CodeOf(err) != tc.code {
-			t.Errorf("SetScope(%v) err = %v, want %s", tc.roots, err, tc.code)
-		}
-	}
-	if after := l.Scope(); !reflect.DeepEqual(after.Roots, before.Roots) {
-		t.Fatalf("scope changed by failed SetScope: %v -> %v", before.Roots, after.Roots)
-	}
-}
-
-func TestScopeFallbackOnMissingOrCorrupt(t *testing.T) {
-	dir := t.TempDir()
-	l, err := library.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(dir, "share.json")); err != nil {
-		t.Fatal(err)
-	}
-	if s := l.Scope(); s.Roots == nil || len(s.Roots) != 0 {
-		t.Fatalf("Scope after remove = %#v", s)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "share.json"), []byte("{not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if s := l.Scope(); s.Roots == nil || len(s.Roots) != 0 {
-		t.Fatalf("Scope after corrupt = %#v", s)
+	if _, err := os.Stat(filepath.Join(dir, "share.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("share.json should not exist, stat err = %v", err)
 	}
 }

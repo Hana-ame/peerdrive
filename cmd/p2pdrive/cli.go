@@ -64,8 +64,6 @@ func run(args []string) int {
 		return cmdID(rest)
 	case "ingest":
 		return cmdIngest(rest)
-	case "share":
-		return cmdShare(rest)
 	case "token":
 		return cmdToken(rest)
 	case "ls":
@@ -89,7 +87,6 @@ commands:
   serve    run a node: local api + rpc server + net listener
   id       print this node's nodeID + invite uri
   ingest   add a local file into a collection
-  share    set/show share roots
   token    issue a share token / invite uri
   ls       print a remote node's ShareSnapshot
   pull     save one entry from a remote node
@@ -246,39 +243,6 @@ func cmdIngest(args []string) int {
 		return exitError
 	}
 	fmt.Printf("ingested %s/%s sha=%s size=%d mode=%s\n", col.Name, entryPath, sha, size, mode)
-	return exitOK
-}
-
-func cmdShare(args []string) int {
-	if len(args) == 0 || (args[0] != "set" && args[0] != "show") {
-		fmt.Fprintln(os.Stderr, "usage: p2pdrive share set|show --storage DIR [roots...]")
-		return exitUsage
-	}
-	sub := args[0]
-	fs := newFlagSet("share " + sub)
-	storage := fs.String("storage", defaultStorage(), "storage directory")
-	if code, ok := parse(fs, args[1:]); !ok {
-		return code
-	}
-	if sub == "set" && fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "p2pdrive share set: at least one root is required (e.g. colA or colA/dir)")
-		return exitUsage
-	}
-	lib, err := library.Open(*storage)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "p2pdrive share %s: %v\n", sub, err)
-		return exitError
-	}
-	switch sub {
-	case "set":
-		if err := lib.SetScope(library.Scope{Roots: fs.Args()}); err != nil {
-			fmt.Fprintf(os.Stderr, "p2pdrive share set: %v\n", err)
-			return exitError
-		}
-		fmt.Printf("roots: %s\n", strings.Join(lib.Scope().Roots, ", "))
-	case "show":
-		fmt.Printf("roots: %s\n", strings.Join(lib.Scope().Roots, ", "))
-	}
 	return exitOK
 }
 
