@@ -28,13 +28,17 @@ func (f *hy2ConnFactory) New(stdnet.Addr) (stdnet.PacketConn, error) {
 	return f.conn, nil
 }
 
-// hy2Auth 用节点 secret 比对 hysteria 客户端口令。
+// hy2Auth 用节点 secret 比对 hysteria 客户端口令；onAuth 可选（直连监听用它按需建 session）。
 type hy2Auth struct {
 	secret string
+	onAuth func(stdnet.Addr)
 }
 
-func (a *hy2Auth) Authenticate(_ stdnet.Addr, auth string, _ uint64) (bool, string) {
+func (a *hy2Auth) Authenticate(addr stdnet.Addr, auth string, _ uint64) (bool, string) {
 	if subtle.ConstantTimeCompare([]byte(auth), []byte(a.secret)) == 1 {
+		if a.onAuth != nil {
+			a.onAuth(addr)
+		}
 		return true, "p2pd"
 	}
 	return false, ""
@@ -83,12 +87,13 @@ func hy2Dial(pConn stdnet.PacketConn, serverAddr stdnet.Addr, secret string, bwM
 }
 
 // hy2NewServer 在 pConn 上建 hysteria v2 服务端；流走 outbound → inbox。
-func hy2NewServer(pConn stdnet.PacketConn, cert tls.Certificate, secret string, bwMbps int, inbox chan Stream) (hyServer.Server, error) {
+// onAuth 非 nil 时每个通过口令校验的客户端都会回调（直连监听据此按需创建 session，避免启动即塞入幽灵会话）。
+func hy2NewServer(pConn stdnet.PacketConn, cert tls.Certificate, secret string, bwMbps int, inbox chan Stream, onAuth func(stdnet.Addr)) (hyServer.Server, error) {
 	bw := uint64(bwMbps) * 1024 * 1024 / 8
 	return hyServer.NewServer(&hyServer.Config{
 		Conn:            pConn,
 		TLSConfig:       hyServer.TLSConfig{Certificates: []tls.Certificate{cert}},
-		Authenticator:   &hy2Auth{secret: secret},
+		Authenticator:   &hy2Auth{secret: secret, onAuth: onAuth},
 		Outbound:        &hy2Outbound{inbox: inbox},
 		BandwidthConfig: hyServer.BandwidthConfig{MaxTx: bw, MaxRx: bw},
 		DisableUDP:      true,

@@ -503,14 +503,30 @@ func runLinkContract(t *testing.T, signal, proto string) {
 			t.Fatalf("open stream %d: %v", i, err)
 		}
 		dstreams[i] = st
+		// QUIC/hy2 对端在流上首个字节到达前看不到新流（quic-go: peer can only accept after data sent）：
+		// 先写 1 字节流序号，listener 侧按序号认领流，避免 AcceptStream 死等。
+		if _, err := st.Write([]byte{byte(i)}); err != nil {
+			t.Fatalf("write stream marker %d: %v", i, err)
+		}
 	}
 	lstreams := make([]Stream, nStreams)
+	seen := make([]bool, nStreams)
 	for i := 0; i < nStreams; i++ {
 		st, err := ls.AcceptStream()
 		if err != nil {
 			t.Fatalf("accept stream %d: %v", i, err)
 		}
-		lstreams[i] = st
+		var marker [1]byte
+		_ = st.SetReadDeadline(time.Now().Add(20 * time.Second))
+		if _, err := io.ReadFull(st, marker[:]); err != nil {
+			t.Fatalf("read stream marker %d: %v", i, err)
+		}
+		idx := int(marker[0])
+		if idx >= nStreams || seen[idx] {
+			t.Fatalf("bad stream marker %d", idx)
+		}
+		seen[idx] = true
+		lstreams[idx] = st
 	}
 	for _, st := range dstreams {
 		st := st

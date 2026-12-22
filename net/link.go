@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	hyServer "github.com/apernet/hysteria/core/v2/server"
 	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 	quic "github.com/quic-go/quic-go"
@@ -881,7 +882,7 @@ func (l *Link) handshakeListener(ctx context.Context, e *rtcEntry, ctl *ctlChann
 		return newQUICSession(e.peer, e.meta, qc, tr, release), nil
 	case "hy2":
 		inbox := make(chan Stream, 16)
-		srv, err := hy2NewServer(pConn, cert, l.cfg.Secret, l.bw, inbox)
+		srv, err := hy2NewServer(pConn, cert, l.cfg.Secret, l.bw, inbox, nil)
 		if err != nil {
 			releaseNet()
 			return nil, err
@@ -1272,19 +1273,41 @@ func (l *Link) directLoop(ctx context.Context) {
 		}
 	case "hy2":
 		inbox := make(chan Stream, 16)
-		srv, err := hy2NewServer(udp, cert, l.cfg.Secret, l.bw, inbox)
+		var (
+			sessOnce sync.Once
+			srv      hyServer.Server
+		)
+		// 幽灵会话修复：以前在监听启动时立刻 newHy2ServerSession(l.Addr()) 塞 inbox，
+		// 导致任何 Accept 先拿到一个没对端、peer=l.Addr() 的假会话；改为首个通过口令校验的客户端连上时才建。
+		onAuth := func(addr stdnet.Addr) {
+			peer := ""
+			if addr != nil {
+				peer = addr.String()
+			}
+			sessOnce.Do(func() {
+				sess := &hy2Session{
+					peerID: peer,
+					meta:   directMeta("hy2"),
+					srv:    srv,
+					inbox:  inbox,
+					done:   make(chan struct{}),
+				}
+				if l.admit(sess) {
+					l.pushInbox(sess)
+				}
+			})
+		}
+		srv, err = hy2NewServer(udp, cert, l.cfg.Secret, l.bw, inbox, onAuth)
 		if err != nil {
 			l.log.Warn("net: direct hy2 listen failed", "err", err)
 			return
 		}
-		sess := newHy2ServerSession(l.Addr(), directMeta("hy2"), srv, inbox, nil)
-		if l.admit(sess) {
-			l.pushInbox(sess)
-			select {
-			case <-sess.Done():
-			case <-ctx.Done():
-			case <-l.closing:
-			}
+		go func() { _ = srv.Serve() }()
+		select {
+		case <-ctx.Done():
+			_ = srv.Close()
+		case <-l.closing:
+			_ = srv.Close()
 		}
 	}
 }

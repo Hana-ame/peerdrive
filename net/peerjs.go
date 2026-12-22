@@ -147,13 +147,18 @@ func dialSignaling(ctx context.Context, broker, id, token string, onSignal func(
 
 	// 等 OPEN 期间 ctx 取消也要能打断（否则要卡到 15s read deadline）。
 	stopWatch := make(chan struct{})
-	defer close(stopWatch)
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-ctx.Done():
 			_ = ws.Close()
 		case <-stopWatch:
 		}
+	}()
+	defer func() {
+		close(stopWatch)
+		<-watchDone
 	}()
 
 	_ = ws.SetReadDeadline(time.Now().Add(15 * time.Second))

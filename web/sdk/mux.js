@@ -133,7 +133,8 @@ export class MuxStream {
   end() {
     if (this._ended) return Promise.resolve()
     this._ended = true
-    if (this._eof || this.mux._closed) return Promise.resolve()
+    // 半关闭：对端先 FIN（_eof）后本端仍要回自己的 CLOSE，否则对端 read() 永远等不到 null。
+    if (this.mux._closed) return Promise.resolve()
     return this.mux._sendFrame(FRAME.CLOSE, this.id, EMPTY_BYTES).catch(() => {})
   }
 
