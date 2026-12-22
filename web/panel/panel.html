@@ -416,8 +416,9 @@ class MuxStream {
 
   end() {
     if (this._ended) return Promise.resolve()
+    // 半关闭：收到对端 CLOSE（_eof）只说明「对端不再发」，本端方向的 CLOSE 仍要发（对端可能在等本端结束）。
     this._ended = true
-    if (this._eof || this.mux._closed) return Promise.resolve()
+    if (this.mux._closed) return Promise.resolve()
     return this.mux._sendFrame(FRAME.CLOSE, this.id, EMPTY_BYTES).catch(() => {})
   }
 
