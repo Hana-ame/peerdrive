@@ -2,16 +2,20 @@ package api
 
 import "net/http"
 
-// registerConsole mounts web/console at /console/ when ConsoleDir is set.
-// Static files go through the same auth middleware as /api/*.
+// registerConsole keeps legacy /console/ links working: the UI now lives at /.
+// The legacy path still goes through authMiddleware (because buildHandler
+// routes /console/* there), then redirects to the root management web.
 func (s *Server) registerConsole(m *http.ServeMux) {
 	if s.deps.ConsoleDir == "" {
 		return
 	}
-	files := http.StripPrefix("/console/", http.FileServer(http.Dir(s.deps.ConsoleDir)))
-	m.Handle("GET /console/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
-		files.ServeHTTP(w, r)
-	}))
+	redirect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+	})
+	m.Handle("GET /console", redirect)
+	m.Handle("GET /console/", redirect)
 }
