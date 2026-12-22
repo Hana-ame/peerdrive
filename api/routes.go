@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/collections", s.handleListCollections)
 	m.HandleFunc("PUT /api/collections/{name}", s.handlePutCollection)
 	m.HandleFunc("GET /api/collections/{name}", s.handleGetCollection)
+	m.HandleFunc("GET /api/collections/{name}/download", s.handleDownloadEntry)
 	m.HandleFunc("DELETE /api/collections/{name}", s.handleDeleteCollection)
 	m.HandleFunc("POST /api/share/token", s.handleShareToken)
 	m.HandleFunc("GET /api/transfers", s.handleListTransfers)
@@ -319,6 +321,129 @@ func (s *Server) handleGetCollection(w http.ResponseWriter, r *http.Request) {
 	}
 	c.Entries = normalizeEntries(c.Entries)
 	writeJSON(w, http.StatusOK, collectionResponse{Collection: c})
+}
+
+// handleDownloadEntry streams one collection entry to the browser as an
+// attachment. It reads through Store.Open, so CAS blobs, zero-copy refs and
+// chunked manifests (assembled transparently) all work; the source is never
+// modified or deleted by a download. Single-range requests are supported so
+// browser download managers can resume interrupted transfers.
+func (s *Server) handleDownloadEntry(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Lib == nil || s.deps.Store == nil {
+		writeError(w, core.E(core.ErrInternal, "library or store not configured"))
+		return
+	}
+	entryPath := r.URL.Query().Get("path")
+	if entryPath == "" {
+		writeError(w, core.E(core.ErrBadRequest, "path is required"))
+		return
+	}
+	c, err := s.deps.Lib.GetCollection(r.PathValue("name"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var entry *core.Entry
+	for i := range c.Entries {
+		if c.Entries[i].Path == entryPath {
+			entry = &c.Entries[i]
+			break
+		}
+	}
+	if entry == nil {
+		writeError(w, core.E(core.ErrNotFound, "entry %q not found in collection %q", entryPath, c.Name))
+		return
+	}
+	if entry.Size < 0 {
+		writeError(w, core.E(core.ErrInternal, "entry has invalid size"))
+		return
+	}
+	start, length := int64(0), entry.Size
+	status := http.StatusOK
+	rangeHeader := strings.TrimSpace(r.Header.Get("Range"))
+	if rangeHeader != "" {
+		var perr error
+		start, length, perr = parseDownloadRange(rangeHeader, entry.Size)
+		if perr != nil {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", entry.Size))
+			writeErrorCode(w, http.StatusRequestedRangeNotSatisfiable, core.ErrRange, perr.Error())
+			return
+		}
+		status = http.StatusPartialContent
+	}
+	rc, err := s.deps.Store.Open(entry.Sha, start, length)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer rc.Close()
+	name := filepath.Base(entry.Path)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = "download"
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", disposition)
+	h.Set("Content-Length", strconv.FormatInt(length, 10))
+	h.Set("Accept-Ranges", "bytes")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if status == http.StatusPartialContent {
+		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+length-1, entry.Size))
+	}
+	w.WriteHeader(status)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = io.Copy(w, rc)
+}
+
+// parseDownloadRange parses one "bytes=..." range against size. Multi-range
+// requests are rejected; an empty file has no satisfiable range.
+func parseDownloadRange(header string, size int64) (start, length int64, err error) {
+	if !strings.HasPrefix(header, "bytes=") {
+		return 0, 0, fmt.Errorf("unsupported Range header")
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(header, "bytes="))
+	if spec == "" || strings.Contains(spec, ",") {
+		return 0, 0, fmt.Errorf("only a single byte range is supported")
+	}
+	parts := strings.SplitN(spec, "-", 2)
+	if len(parts) != 2 || (parts[0] == "" && parts[1] == "") {
+		return 0, 0, fmt.Errorf("invalid Range header")
+	}
+	if size <= 0 {
+		return 0, 0, fmt.Errorf("range not satisfiable")
+	}
+	if parts[0] == "" {
+		suffix, perr := strconv.ParseInt(parts[1], 10, 64)
+		if perr != nil || suffix <= 0 {
+			return 0, 0, fmt.Errorf("invalid Range header")
+		}
+		if suffix > size {
+			suffix = size
+		}
+		return size - suffix, suffix, nil
+	}
+	first, perr := strconv.ParseInt(parts[0], 10, 64)
+	if perr != nil || first < 0 || first >= size {
+		return 0, 0, fmt.Errorf("range not satisfiable")
+	}
+	last := size - 1
+	if parts[1] != "" {
+		last, perr = strconv.ParseInt(parts[1], 10, 64)
+		if perr != nil || last < first {
+			return 0, 0, fmt.Errorf("invalid Range header")
+		}
+		if last >= size {
+			last = size - 1
+		}
+	}
+	return first, last - first + 1, nil
 }
 
 func (s *Server) handlePutCollection(w http.ResponseWriter, r *http.Request) {

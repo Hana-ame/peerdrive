@@ -43,6 +43,7 @@ type TokenIssuer interface {
 type Store interface {
 	Put(r io.Reader) (core.Hash, int64, error)
 	PutRef(filePath, name string) (core.Hash, int64, error)
+	Open(sha core.Hash, off, n int64) (io.ReadCloser, error)
 }
 
 // Library is the collections port (*library.Library plus a small cmd-side

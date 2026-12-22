@@ -96,9 +96,10 @@ p2pdrive serve --storage ./node \
 - 上传文件：浏览器流式上传到节点 CAS（显示上传进度）；
 - 登记本机文件：调用 JSON 形态的 `POST /api/ingest`，零拷贝登记外部路径（`PutRef`），不复制文件；
 - 合集列表：显示路径、大小、**完整 sha256**，点击 sha 或复制按钮可复制完整值；
+- 下载：每条目右侧的「下载」按钮走 `GET /api/collections/{name}/download?path=<entry-path>`，由浏览器原生下载（`Content-Disposition: attachment`）流式取回；支持 `HEAD` 与单段 `Range` 断点续传，读取不删除节点存储/外部引用源文件；
 - 删除合集。
 
-对应接口：`GET /api/collections`、`GET/PUT/DELETE /api/collections/{name}`、`POST /api/ingest`。详见 [api/README.md](../api/README.md) 与 [api/routes.go](../api/routes.go)。
+对应接口：`GET /api/collections`、`GET/PUT/DELETE /api/collections/{name}`、`GET /api/collections/{name}/download?path=`、`POST /api/ingest`。详见 [api/README.md](../api/README.md) 与 [api/routes.go](../api/routes.go)。
 
 ### 分享
 
@@ -131,6 +132,7 @@ p2pdrive serve --storage ./node \
 | `/api/ingest` | POST | 是 | raw 上传或 JSON `{localPath,collection?,path?}` |
 | `/api/collections` | GET | 是 | 合集列表 |
 | `/api/collections/{name}` | GET / PUT / DELETE | 是 | 合集详情 / 覆盖 / 删除 |
+| `/api/collections/{name}/download?path=` | GET / HEAD | 是 | 条目流式下载（attachment，支持单段 Range） |
 | `/api/share/token` | POST | 是 | 签发 scope + TTL token |
 | `/api/transfers` | GET / POST | 是 | 任务列表 / 创建拉取任务 |
 | `/api/transfers/{id}` | DELETE | 是 | 取消任务 |
