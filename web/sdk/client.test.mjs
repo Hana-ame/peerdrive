@@ -548,6 +548,88 @@ describe('client/connect 全链路（伪服务端）', () => {
     client.close()
   })
 
+  it('chunk.v1 下载中途 DataChannel 断开 → 自动重连并从下一块续传，不重复已完成块', async () => {
+    let dropped = false
+    const h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m === 'x.chunk.open' && req.p.idx === 1 && !dropped) {
+          dropped = true
+          setTimeout(() => ctx.dc.close(), 0)
+          return true
+        }
+        return false
+      },
+    })
+    const { env, files } = makeFileEnv()
+    const progress = []
+    const client = await connect(URI, {
+      WebSocket: h.WebSocketImpl,
+      RTCPeerConnection: h.RTCPeerConnectionImpl,
+      env,
+      chunkRetryBaseMs: 0,
+      reconnectBaseMs: 0,
+    })
+    const res = await client.save('col/dir/a.bin', {
+      name: 'resume.bin',
+      onProgress: (p) => progress.push(p),
+    })
+    assert.deepEqual(res, { bytes: CONTENT.length, shaOk: true })
+    assert.equal(files.length, 1)
+    assert.equal(files[0].aborted, false)
+    assert.equal(files[0].closed, true)
+    assert.deepEqual(cat(...files[0].chunks), CONTENT)
+    // 第 0 块只拉一次；第 1 块首次断开后重连再拉一次
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 0).length, 1)
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 1).length, 2)
+    assert.ok(progress.some((p) => p.phase === 'reconnect' && p.attempt === 1))
+    assert.ok(h.dcs.length >= 2)
+    client.close()
+  })
+
+  it('chunk.v1 断线重连后 entry sha 变了 → ERR_ENTRY_CHANGED 并 abort 临时写', async () => {
+    let dropped = false
+    let shareCalls = 0
+    const h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m === 'share.get') {
+          shareCalls += 1
+          if (shareCalls >= 2) {
+            ctx.respond(
+              encodeMsg({
+                ok: true,
+                snapshot: {
+                  version: 'changed',
+                  collections: [{ name: 'col', entries: [{ path: 'dir/a.bin', sha: 'f'.repeat(64), size: CONTENT.length }] }],
+                },
+              }),
+            )
+            return true
+          }
+        }
+        if (req.m === 'x.chunk.open' && req.p.idx === 1 && !dropped) {
+          dropped = true
+          setTimeout(() => ctx.dc.close(), 0)
+          return true
+        }
+        return false
+      },
+    })
+    const { env, files } = makeFileEnv()
+    const client = await connect(URI, {
+      WebSocket: h.WebSocketImpl,
+      RTCPeerConnection: h.RTCPeerConnectionImpl,
+      env,
+      chunkRetryBaseMs: 0,
+      reconnectBaseMs: 0,
+    })
+    await assert.rejects(() => client.save('col/dir/a.bin'), (e) => e.code === 'ERR_ENTRY_CHANGED')
+    assert.equal(files.length, 1)
+    assert.equal(files[0].aborted, true)
+    client.close()
+  })
+
   it('chunk.v1 某块字节被篡改 → 重试到上限后 reject ERR_SHA_MISMATCH 并 abort', async () => {
     const h = makeHarness({
       chunkCaps: true,
