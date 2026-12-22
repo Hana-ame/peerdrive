@@ -37,6 +37,9 @@ describe('console-pages/index.html 单文件约束', () => {
     assert.ok(html.includes("#u="), '说明里应写 #u= 入口')
     assert.ok(html.includes('location.hash'), '应读取 location.hash')
     assert.ok(html.includes('client.save('), '应有保存调用')
+    assert.ok(html.includes('previewOverlay'), '应有预览弹层')
+    assert.ok(html.includes('previewImage') && html.includes('previewVideo') && html.includes('previewText'), '应支持图片 / 视频 / 文本预览元素')
+    assert.ok(html.includes('c.open('), '预览应通过 SDK open 流读取')
   })
 
   it('全部 $("id") 引用都能在页面中找到对应元素，且不使用 innerHTML 写远端数据', () => {

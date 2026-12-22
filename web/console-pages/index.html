@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="p2pdrive web console — 浏览器通过邀请链接直连本地 p2pdrive 节点，浏览并下载共享文件。">
+<meta name="description" content="p2pdrive web console — 浏览器通过邀请链接直连本地 p2pdrive 节点，浏览、预览并下载共享文件。">
 <title>p2pdrive · Web Console</title>
 <style>
   :root {
@@ -189,6 +189,7 @@
   .entry-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; color: var(--muted); font-size: 11px; }
   .sep { opacity: .45; }
   .entry-size { flex: 0 0 auto; width: 84px; text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .entry-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
   .link-btn { padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 11px; text-decoration: underline; text-underline-offset: 2px; }
   .link-btn:hover { color: var(--accent-hover); }
   .entry-progress { margin-top: 9px; }
@@ -243,6 +244,34 @@
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .toast.error { background: var(--danger); color: #fff; }
 
+  .preview-overlay {
+    position: fixed; inset: 0; z-index: 40;
+    display: flex; align-items: center; justify-content: center;
+    padding: 18px; background: rgba(15, 23, 42, .64); backdrop-filter: blur(3px);
+  }
+  .preview-dialog { width: min(980px, 100%); max-height: calc(100vh - 36px); display: flex; flex-direction: column; overflow: hidden; }
+  .preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .preview-heading { min-width: 0; }
+  .preview-title { font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+  .preview-meta { margin-top: 3px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+  .preview-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+  .preview-body {
+    min-height: 180px; padding: 14px 16px 16px; overflow: auto;
+    background: var(--panel-soft); display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 10px;
+  }
+  .preview-status { width: 100%; color: var(--muted); font-size: 12px; text-align: center; overflow-wrap: anywhere; }
+  .preview-status.error { color: var(--danger); }
+  .preview-media { display: block; max-width: 100%; max-height: 68vh; border-radius: 9px; background: #000; }
+  .preview-media[hidden] { display: none !important; }
+  img.preview-media { object-fit: contain; }
+  .preview-text {
+    width: 100%; max-height: 66vh; margin: 0; padding: 12px 14px; overflow: auto;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text);
+    font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; tab-size: 2;
+  }
+  .preview-text[hidden] { display: none !important; }
+
   @media (max-width: 820px) {
     .node-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -259,9 +288,14 @@
     .entry-top { align-items: flex-start; flex-wrap: wrap; }
     .entry-main { flex-basis: calc(100% - 84px); }
     .entry-size { width: auto; padding-top: 1px; }
-    .entry-top .btn { margin-left: auto; }
+    .entry-actions { margin-left: auto; }
     .collection { padding: 14px 13px 7px; }
     .transfers { padding: 14px 13px; }
+    .preview-overlay { padding: 10px; }
+    .preview-dialog { max-height: calc(100vh - 20px); }
+    .preview-head { flex-wrap: wrap; }
+    .preview-actions { margin-left: auto; }
+    .preview-body { padding: 10px 12px 12px; }
   }
 </style>
 </head>
@@ -291,7 +325,7 @@
       <div class="connect-head">
         <p class="eyebrow">BROWSER ↔ LOCAL NODE</p>
         <h2 id="connectTitle">用邀请链接连接本地 p2pdrive</h2>
-        <p>纯静态网页控制台。浏览器通过 WebRTC DataChannel 直连你的节点，浏览并下载共享文件；文件内容不经过 GitHub Pages。</p>
+        <p>纯静态网页控制台。浏览器通过 WebRTC DataChannel 直连你的节点，浏览、预览并下载共享文件；文件内容不经过 GitHub Pages。</p>
       </div>
       <form id="connectForm" class="connect-form" autocomplete="off">
         <label class="sr-only" for="invite">邀请链接</label>
@@ -372,7 +406,7 @@ p2pdrive token --scope media</code></pre>
           <pre><code>p2pdrive://&lt;nodeID&gt;?s=wss%3A%2F%2F…&amp;t=…</code></pre>
         </li>
       </ol>
-      <p class="onboarding-note">提示：网页控制台是只读消费端（浏览 + 下载），不是本地管理 API。浏览器不能使用 <code>d=</code> 直连地址，邀请必须带 <code>s=</code> 信令地址（默认公共 PeerJS；若用 <code>--signal ""</code> 关闭信令，浏览器将无法连接）；若出现 404 或鉴权失败，检查 token 的 scope、TTL 以及节点的 <code>--proto classic</code> 配置。</p>
+      <p class="onboarding-note">提示：网页控制台是只读消费端（浏览、预览 + 下载），不是本地管理 API。浏览器不能使用 <code>d=</code> 直连地址，邀请必须带 <code>s=</code> 信令地址（默认公共 PeerJS；若用 <code>--signal ""</code> 关闭信令，浏览器将无法连接）；若出现 404 或鉴权失败，检查 token 的 scope、TTL 以及节点的 <code>--proto classic</code> 配置。</p>
     </section>
   </main>
 
@@ -382,6 +416,27 @@ p2pdrive token --scope media</code></pre>
   </footer>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<div id="previewOverlay" class="preview-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+  <div class="preview-dialog card">
+    <div class="preview-head">
+      <div class="preview-heading">
+        <div id="previewTitle" class="preview-title mono"></div>
+        <div id="previewMeta" class="preview-meta"></div>
+      </div>
+      <div class="preview-actions">
+        <button id="previewDownloadBtn" class="btn small subtle" type="button">下载文件</button>
+        <button id="previewCloseBtn" class="btn small ghost" type="button">关闭</button>
+      </div>
+    </div>
+    <div id="previewBody" class="preview-body">
+      <div id="previewStatus" class="preview-status" role="status" aria-live="polite"></div>
+      <img id="previewImage" class="preview-media" alt="" hidden>
+      <video id="previewVideo" class="preview-media" controls playsinline preload="metadata" hidden></video>
+      <pre id="previewText" class="preview-text" tabindex="0" hidden></pre>
+    </div>
+  </div>
+</div>
 
 <script type="module">
 // ==== sdk:begin ====
@@ -1975,6 +2030,7 @@ class Client {
     transfers: new Map(),
     rowEls: new Map(),
     transferEls: new Map(),
+    preview: { seq: 0, client: null, collection: '', entry: null, key: '', kind: '', reader: null, url: '' },
   }
 
   function fmtSize(n) {
@@ -2003,6 +2059,268 @@ class Client {
     const s = String(p || '')
     const i = s.lastIndexOf('/')
     return i >= 0 ? s.slice(i + 1) : s
+  }
+
+  const PREVIEW_LIMITS = Object.freeze({
+    image: 128 * 1024 * 1024,
+    video: 1024 * 1024 * 1024,
+    text: 2 * 1024 * 1024,
+  })
+  const IMAGE_TYPES = Object.freeze({
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
+    webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', avif: 'image/avif', ico: 'image/x-icon',
+  })
+  const VIDEO_TYPES = Object.freeze({
+    mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', ogg: 'video/ogg',
+    mov: 'video/quicktime', mkv: 'video/x-matroska',
+  })
+  const TEXT_TYPES = new Set([
+    'txt', 'text', 'md', 'markdown', 'json', 'jsonl', 'log', 'csv', 'tsv', 'xml',
+    'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
+    'css', 'scss', 'html', 'htm', 'go', 'mod', 'sum', 'py', 'rs', 'c', 'h', 'cc', 'cpp', 'hpp',
+    'java', 'kt', 'swift', 'sh', 'bash', 'zsh', 'fish', 'sql', 'env', 'gitignore', 'dockerignore', 'lock',
+  ])
+  const TEXT_NAMES = new Set(['readme', 'license', 'licence', 'makefile', 'dockerfile', 'changelog', 'authors'])
+
+  function pathExt(p) {
+    const name = baseName(p).toLowerCase()
+    const i = name.lastIndexOf('.')
+    return i > 0 ? name.slice(i + 1) : ''
+  }
+
+  function previewKind(p) {
+    const ext = pathExt(p)
+    if (Object.prototype.hasOwnProperty.call(IMAGE_TYPES, ext)) return 'image'
+    if (Object.prototype.hasOwnProperty.call(VIDEO_TYPES, ext)) return 'video'
+    if (TEXT_TYPES.has(ext) || TEXT_NAMES.has(baseName(p).toLowerCase())) return 'text'
+    return ''
+  }
+
+  function previewKindLabel(kind) {
+    if (kind === 'image') return '图片'
+    if (kind === 'video') return '视频'
+    if (kind === 'text') return '文本'
+    return '文件'
+  }
+
+  function previewMime(kind, p) {
+    const ext = pathExt(p)
+    if (kind === 'image') return IMAGE_TYPES[ext] || 'application/octet-stream'
+    if (kind === 'video') return VIDEO_TYPES[ext] || 'application/octet-stream'
+    return 'text/plain;charset=utf-8'
+  }
+
+  function setPreviewStatus(text, isError) {
+    const node = $('previewStatus')
+    node.textContent = String(text || '')
+    node.className = 'preview-status' + (isError ? ' error' : '')
+  }
+
+  function previewProgressText(done, total, speed) {
+    const pct = total > 0 ? ` (${Math.min(100, Math.round((done / total) * 100))}%)` : ''
+    const sp = speed > 0 ? ` · ${fmtSpeed(speed)}` : ''
+    return `加载中… ${fmtSize(done)} / ${total > 0 ? fmtSize(total) : '?'}${pct}${sp}`
+  }
+
+  function friendlyPreviewError(err) {
+    if (!err) return '预览失败：未知错误'
+    switch (err.code) {
+      case 'ERR_SHA_MISMATCH': return '预览已取消：sha256 校验不通过'
+      case 'NOT_FOUND': return '条目不存在，或外部引用文件已变更（404）'
+      case 'RANGE': return '范围请求无效'
+      case 'ERR_CLOSED': return '连接已关闭'
+      case 'ERR_PREVIEW': return err.message || '无法预览该文件'
+      default: return (err.message || String(err)) + (err.code ? `（${err.code}）` : '')
+    }
+  }
+
+  function releasePreviewUrl() {
+    const url = state.preview.url
+    state.preview.url = ''
+    if (url) {
+      try { URL.revokeObjectURL(url) } catch {}
+    }
+  }
+
+  function resetPreviewMedia() {
+    const img = $('previewImage')
+    img.hidden = true
+    img.onerror = null
+    img.removeAttribute('src')
+    const video = $('previewVideo')
+    video.hidden = true
+    video.onerror = null
+    try { video.pause() } catch {}
+    video.removeAttribute('src')
+    try { video.load() } catch {}
+    const pre = $('previewText')
+    pre.hidden = true
+    pre.textContent = ''
+  }
+
+  function closePreview() {
+    const p = state.preview
+    p.seq += 1
+    const reader = p.reader
+    p.reader = null
+    if (reader) {
+      try { Promise.resolve(reader.cancel()).catch(() => {}) } catch {}
+    }
+    releasePreviewUrl()
+    p.client = null
+    p.collection = ''
+    p.entry = null
+    p.key = ''
+    p.kind = ''
+    resetPreviewMedia()
+    $('previewOverlay').hidden = true
+    $('previewStatus').textContent = ''
+    $('previewStatus').className = 'preview-status'
+    $('previewTitle').textContent = ''
+    $('previewMeta').textContent = ''
+  }
+
+  async function loadPreview(c, seq, collection, entry, kind) {
+    const key = `${collection}/${entry.path}`
+    const total = Number(entry.size) || 0
+    if (kind !== 'text' && total > PREVIEW_LIMITS[kind]) {
+      setPreviewStatus(`${previewKindLabel(kind)}大小 ${fmtSize(total)} 超过网页预览上限 ${fmtSize(PREVIEW_LIMITS[kind])}，请下载后查看`, true)
+      return
+    }
+    const stream = await c.open(key)
+    if (state.preview.seq !== seq || state.client !== c) {
+      try { await stream.cancel() } catch {}
+      return
+    }
+    const reader = stream.getReader()
+    state.preview.reader = reader
+    const limit = kind === 'text' ? PREVIEW_LIMITS.text : 0
+    const chunks = []
+    const hash = new Sha256()
+    let done = 0
+    let truncated = false
+    let lastPaint = 0
+    const started = performance.now()
+    setPreviewStatus(previewProgressText(0, total, 0))
+    try {
+      for (;;) {
+        const res = await reader.read()
+        if (state.preview.seq !== seq || state.client !== c) {
+          try { await reader.cancel() } catch {}
+          return
+        }
+        if (res.done) break
+        let chunk = res.value
+        if (!(chunk instanceof Uint8Array)) chunk = new Uint8Array(chunk || 0)
+        if (!chunk.length) continue
+        if (limit && done + chunk.length > limit) {
+          const keep = limit - done
+          if (keep > 0) chunks.push(chunk.subarray(0, keep))
+          done = limit
+          truncated = true
+          try { await reader.cancel() } catch {}
+          break
+        }
+        chunks.push(chunk)
+        hash.update(chunk)
+        done += chunk.length
+        const now = performance.now()
+        if (now - lastPaint >= 80) {
+          lastPaint = now
+          const speed = now > started ? done / ((now - started) / 1000) : 0
+          setPreviewStatus(previewProgressText(done, total, speed))
+        }
+      }
+    } finally {
+      if (state.preview.reader === reader) state.preview.reader = null
+    }
+    if (state.preview.seq !== seq || state.client !== c) return
+    if (!truncated) {
+      const got = hash.digestHex()
+      const want = String(entry.sha || '').toLowerCase()
+      if (total && done !== total) throw new SdkError(ERR.SHA_MISMATCH, `preview size mismatch: got ${done}, want ${total}`)
+      if (got !== want) throw new SdkError(ERR.SHA_MISMATCH, `preview sha256 mismatch: got ${got}`)
+    }
+    const blob = new Blob(chunks, { type: previewMime(kind, entry.path) })
+    if (kind === 'image') {
+      releasePreviewUrl()
+      const url = URL.createObjectURL(blob)
+      state.preview.url = url
+      const img = $('previewImage')
+      img.alt = baseName(entry.path)
+      img.onerror = () => {
+        if (state.preview.seq !== seq) return
+        setPreviewStatus('图片无法解码，请下载后查看', true)
+      }
+      img.src = url
+      img.hidden = false
+      setPreviewStatus(`图片 · ${fmtSize(total)} · sha256 校验通过`)
+      return
+    }
+    if (kind === 'video') {
+      releasePreviewUrl()
+      const url = URL.createObjectURL(blob)
+      state.preview.url = url
+      const video = $('previewVideo')
+      video.onerror = () => {
+        if (state.preview.seq !== seq) return
+        setPreviewStatus('当前浏览器无法播放该视频（编码可能不受支持），请下载后播放', true)
+      }
+      video.src = url
+      video.hidden = false
+      try { video.load() } catch {}
+      setPreviewStatus(`视频 · ${fmtSize(total)} · sha256 校验通过 · 点击播放`)
+      return
+    }
+    const text = await blob.text()
+    if (state.preview.seq !== seq || state.client !== c) return
+    if (text.includes('\u0000')) throw new SdkError('ERR_PREVIEW', '文件包含 NUL 字节，看起来不是文本')
+    const pre = $('previewText')
+    pre.textContent = text.length ? text : '(空文件)'
+    pre.hidden = false
+    if (truncated) {
+      setPreviewStatus(`仅预览前 ${fmtSize(limit)}（文件 ${fmtSize(total)}，未校验整文件）`)
+    } else {
+      setPreviewStatus(`文本 · ${fmtSize(total)} · sha256 校验通过`)
+    }
+  }
+
+  async function openPreview(collection, entry) {
+    const c = state.client
+    if (!c) {
+      toast('请先连接节点', true)
+      return
+    }
+    const kind = previewKind(entry.path)
+    if (!kind) return
+    closePreview()
+    const seq = state.preview.seq
+    const p = state.preview
+    p.client = c
+    p.collection = collection
+    p.entry = entry
+    p.key = `${collection}/${entry.path}`
+    p.kind = kind
+    $('previewTitle').textContent = p.key
+    $('previewMeta').textContent = `sha256 ${shortSha(entry.sha)} · ${fmtSize(entry.size)} · ${previewKindLabel(kind)}`
+    $('previewStatus').textContent = '准备加载…'
+    $('previewBody').scrollTop = 0
+    $('previewOverlay').hidden = false
+    try {
+      await loadPreview(c, seq, collection, entry, kind)
+    } catch (err) {
+      if (state.preview.seq !== seq || state.client !== c) return
+      setPreviewStatus(friendlyPreviewError(err), true)
+    }
+  }
+
+  function downloadPreviewed() {
+    const p = state.preview
+    if (!p.entry || !p.collection) return
+    const collection = p.collection
+    const entry = p.entry
+    closePreview()
+    downloadEntry(collection, entry)
   }
 
   function el(tag, className, text) {
@@ -2243,6 +2561,7 @@ class Client {
   }
 
   function disconnect(reason) {
+    closePreview()
     state.connectSeq += 1
     const c = state.client
     state.client = null
@@ -2270,6 +2589,7 @@ class Client {
       return
     }
     state.connectSeq += 1
+    closePreview()
     const old = state.client
     state.client = null
     if (old) {
@@ -2429,10 +2749,19 @@ class Client {
         sub.append(copySha)
         main.append(sub)
         const sizeEl = el('div', 'entry-size', fmtSize(entry.size))
+        const actions = el('div', 'entry-actions')
+        const kind = previewKind(entry.path)
+        if (kind) {
+          const previewBtn = el('button', 'btn small subtle', '预览')
+          previewBtn.type = 'button'
+          previewBtn.addEventListener('click', () => openPreview(name, entry))
+          actions.append(previewBtn)
+        }
         const btn = el('button', 'btn small primary', '下载')
         btn.type = 'button'
         btn.addEventListener('click', () => downloadEntry(name, entry))
-        top.append(main, sizeEl, btn)
+        actions.append(btn)
+        top.append(main, sizeEl, actions)
         const prog = el('div', 'entry-progress')
         prog.hidden = true
         const track = el('div', 'progress-track')
@@ -2574,6 +2903,14 @@ class Client {
       renderCollections()
     })
     $('copyLinkBtn').addEventListener('click', copyShareLink)
+    $('previewCloseBtn').addEventListener('click', closePreview)
+    $('previewOverlay').addEventListener('click', (ev) => {
+      if (ev.target === $('previewOverlay')) closePreview()
+    })
+    $('previewDownloadBtn').addEventListener('click', downloadPreviewed)
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !$('previewOverlay').hidden) closePreview()
+    })
     $('clearDoneBtn').addEventListener('click', () => {
       for (const [key, t] of Array.from(state.transfers)) {
         if (t.state === 'done' || t.state === 'error' || t.state === 'cancelled') state.transfers.delete(key)
