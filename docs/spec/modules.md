@@ -17,7 +17,7 @@ L0 内核     core
 
 ## 1. `core`（L0）
 
-- 文件：`types.go`、`chunk.go`、`frame.go`（`WriteMsg`/`ReadMsg`）、`errors.go`。
+- 文件：`types.go`、`chunk.go`、`wire.go`（`WriteMsg`/`ReadMsg`）、`hash.go`、`errors.go`。
 - 类型：`Hash`、`Entry`、`Collection`、`ShareSnapshot`、`NodeInfo`、`Chunk`、`FileManifest`、`ChunkManifestParams/Result`、`ChunkOpenParams/Header`。
 - 常量：`ProtocolVersion = 1`、`MaxMsg = 1<<20`、`ChunkSize = 1 MiB`、`ChunkCaps = "chunk.v1"`、`ChunkManifestPageDefault = 256`、`ChunkManifestPageMax = 1024`。
 - 错误码：`BAD_REQUEST`、`UNAUTHORIZED`、`NOT_FOUND`、`RANGE`、`UNSUPPORTED`、`INTERNAL`；`ValidHash` 校验 64 位小写 hex。
@@ -70,7 +70,7 @@ L0 内核     core
 
 ## 5. `library`（L2）
 
-- 文件：`api.go`、`store.go`、`lock_unix.go`、`lock_windows.go`。
+- 文件：`api.go`、`library.go`、`path.go`、`share.go`、`lock_unix.go`、`lock_windows.go`。
 - 公开 API：`Open(dir)`；`PutCollection` / `AddEntry` / `GetCollection` / `ListCollections` / `DeleteCollection`；`SnapshotFor(scope)` / `Allows(scope, sha)`；`ValidName(name)` / `ValidEntryPath(p)` / `SafeDest(outDir, entryPath)`。
 - 存储：`collections/<name>.json` 原子写，`.lock` 串行读改写；不做内存缓存。
 - scope：`all`/`""` 全量；`col[/prefix]` 按路径段边界过滤；`Version = hex(sha256("scope="+scope+"\n"+json.Marshal(cols)))[:16]`，cols 按 Name、entries 按 Path 排序，空合集不输出。
@@ -87,7 +87,7 @@ L0 内核     core
   - `NewManager(opts)`、`Save(ctx, jobPath, entry, dst)`、`List/Get/Cancel/Wait`
 - 状态机：`queued → running → done | failed | canceled`；每任务 1 goroutine，默认并发 2；进度按 200ms 节流；`Wait` 等终态。
 - 顺序路径 `saveOne`：`.part` 大小续传；`> size` 截断重置；`== size` 跳过源直接校验；整文件 sha256 + size 校验通过后 `os.Rename`；失败保留 `.part` 可重试（校验不符除外）；取消保留 `.part`。
-- 分块路径 `tryChunkSave`：从 `ChunkProvider` 取 manifest，校验 `fileSha`/`size` 匹配后交给 `ChunkFetcher`；取不到或元数据不匹配回退 `saveOne`，`ChunkFetcher.Fetch` 一旦开始失败则任务直接 failed。`ChunkFetcher` 默认并发 4、每块最多 3 次尝试；读块用 `io.LimitReader(rc, N+1)`，长度/sha 必须精确匹配；`.part.state` 位图续传（元数据不一致或 `.part` 大小不等即清空重来，state 原子 rename）；空文件显式 0 字节落盘；全部完成后整文件 sha 校验再 rename；不可重试错误立即失败。
+- 分块路径 `tryChunkSave`：调用方只在对端声明 `chunk.v1` 时提供 `ChunkProvider`；从 provider 取 manifest，校验 `fileSha`/`size` 匹配后交给 `ChunkFetcher`；取不到或元数据不匹配回退 `saveOne`，`ChunkFetcher.Fetch` 一旦开始失败则任务直接 failed。`ChunkFetcher` 默认并发 4、每块最多 3 次尝试；读块用 `io.LimitReader(rc, N+1)`，长度/sha 必须精确匹配；`.part.state` 位图续传（元数据不一致或 `.part` 大小不等即清空重来，state 原子 rename）；空文件显式 0 字节落盘；全部完成后整文件 sha 校验再 rename；不可重试错误立即失败。
 - 落盘位置只由调用方 `dst` 决定；调用方须先经 `library.SafeDest`。
 - 依赖：只 `core` + stdlib，不 import `rpc`/`blob`/`library`。
 - 测试：`go test ./transfer/...`。
@@ -105,7 +105,7 @@ L0 内核     core
 
 ## 8. `api`（L3）
 
-- 文件：`server.go`、`routes.go`、`web.go`、`static.go`、`hub.go`、`api_test.go`、`web_test.go`。
+- 文件：`server.go`、`routes.go`、`web.go`、`static.go`、`events.go`、`api_test.go`、`web_test.go`。
 - 端口：`Key`、`TokenIssuer`、`Store{Put, PutRef, Open}`、`Library`（CRUD + `SafeDest`，可选 `CollectionUpdatedAt`）、`TransferManager`、`PeerResolver`、`NodeInfo`、`ConsoleFS`。
 - 鉴权：`Token != ""` 时接受 `Authorization: Bearer` / `?token=` / `pd_admin` cookie（常量时间比较）；`Token == ""` 时只允许回环 RemoteAddr。非回环监听且 `Token == ""` → `Serve` 直接报错。
 - 管理台：`/` 与 `/__web/*` 不先要求 token（便于登录框），但无 token 模式仍限回环；`POST /__web/login` 下发 `pd_admin`（HttpOnly, SameSite=Strict, Path=/）；旧 `/console/*` 鉴权后 301 到 `/`。
@@ -136,7 +136,7 @@ L0 内核     core
 - 子命令：`serve / id / ingest / token / manifest / segments / ls / pull`；全部 flag 与默认值见 `docs/cli.md`。
 - `serve` 接线：`identity.LoadOrCreateKey` → `NewGate` → `blob.Open` → `library.Open` → `transfer.NewManager`（`LocalSource` + `peerRegistry`、`ChunkProviders: [peerRegistry]`）→ `net.New`（`Authorize: gate.CheckOffer`）→ `rpc.NewServer`（`rpcStore` 适配 `Store` + `ManifestPage/OpenChunk`）→ `api.New`（`ConsoleFS: console.FS`）；启动 `link.Start/Accept`、`apiSrv.Serve`。`NodeInfo` caps 固定 `["sha256","range","chunk.v1"]`。
 - `ls` / `pull`：`dialInvite` = `ParseInvite` → `net.New` → `link.Dial`（20s 超时）→ `rpc.Dial(token)`；`pull` 在 `HasCap("chunk.v1")` 时注入 `opts.ChunkProviders = []{cl}`，落盘经 `library.SafeDest(*out, entryPath)` 保留 `<collection>/<entrypath>`。
-- 端口适配（`adapters.go`）：`rpcStore`、`rpcGate`、`apiLibrary`、`apiTransfer`、`peerRegistry`（实现 `transfer.Source`、`transfer.ChunkProvider`，按 peer nodeID 查找 active session）、`apiPeerResolver`（`P2PDRIVE_PULL_PROTO` 默认 `quic`）。
+- 端口适配（`adapters.go`）：`rpcStore`、`rpcGate`、`apiLibrary`、`apiTransfer`、`peerRegistry`（实现 `transfer.Source`、`transfer.ChunkProvider`，按 blob sha 索引在途 `rpc.Client`，`FetchManifest` 先检查对端 `HasCap("chunk.v1")`）、`apiPeerResolver`（`P2PDRIVE_PULL_PROTO` 默认 `quic`）。
 - 退出码：0 成功、1 运行错、2 用法错。
 
 ## 11. 一次 `pull` 的完整调用链
@@ -146,7 +146,7 @@ cmdPull
  ├─ dialInvite: identity.ParseInvite → net.Link.Dial → rpc.Dial(hello)
  ├─ share.get → FindEntry → library.SafeDest(out, path)
  ├─ transfer.Manager.Save
- │    ├─ 对端 caps 有 chunk.v1: tryChunkSave
+ │    ├─ 对端 caps 有 chunk.v1：注入 ChunkProvider → tryChunkSave
  │    │    → x.chunk.manifest 分页拉齐 → 校验 sha/size
  │    │    → ChunkFetcher.Fetch: 4 并发 x.chunk.open + LimitReader(N+1) + 逐块 sha
  │    │    → .part.state 位图续传 → 整文件 sha → rename

@@ -11,7 +11,7 @@
 - **传输（`transfer`）**：
   - 顺序 `Source` 路径：`.part` 续传 + 整文件 SHA-256 + 原子 rename。
   - `ChunkFetcher`：默认并发 4、每块最多 3 次尝试；`.part.state` 位图续传（原子 rename）；`LimitReader(N+1)` 防超大流；按错误类型重试；全部完成后整文件校验再 rename；空文件显式 0 字节分支。
-  - `Manager.tryChunkSave`：对端 `HasCap("chunk.v1")` 且 `FetchManifest` 成功并与 entry 的 sha/size 匹配时走分块下载；取不到 manifest 或元数据不匹配回退 `saveOne`（分块 `Fetch` 开始后失败则任务直接失败）；CLI `pull` 与 `serve` 管理台传输均已接入。
+  - 分块接入：调用方只在对端 `HasCap("chunk.v1")` 时提供分块 `ChunkProvider`（CLI `pull` 在 `remote.go` 判断，管理台由 `peerRegistry.FetchManifest` 先检查）；`Manager.tryChunkSave` 在 `FetchManifest` 成功且与 entry 的 sha/size 匹配时走分块下载，取不到 manifest 或元数据不匹配回退 `saveOne`（分块 `Fetch` 开始后失败则任务直接 failed）。
 - **Web（`web/`）**：零依赖 ESM SDK（WebRTC DataChannel + 9 字节 mux + 4 方法 + `x.chunk.*`）；`panel.html` 单文件；`console/` 本地管理台（构建进二进制）；`console-pages/` Pages 控制台（分支 `1214-web-console`，支持同页面断线自动重连续传 P1a）。
 - **网络（`net`）**：PeerJS 兼容 WS 信令、pion ICE + WebRTC、`quic`（默认）/ `hy2`（需 `--bandwidth`）/ `classic` 承载；默认公共 PeerJS 信令，可 `--signal` 替换/置空。ICE 仅配置 STUN（内置公共 STUN 列表，可用 `--stun` 覆盖），**无 TURN 中转**。
 - **身份（`identity`）**：Ed25519 节点密钥（`node.key`）、`nodeID` 指纹、PSK OFFER 校验、HMAC share token（`scope` + `exp`）、invite URI 编解码。

@@ -23,7 +23,7 @@ cmd/p2pdrive
   → rpc.Dial（hello：token 换 scope + caps）
   → share.get → transfer.FindEntry → SafeDest
   → transfer.Manager.Save
-      ├─ 对端 HasCap("chunk.v1")：tryChunkSave
+      ├─ 对端 HasCap("chunk.v1")：注入 ChunkProvider → tryChunkSave
       │    → x.chunk.manifest（分页拼完整 manifest）
       │    → ChunkFetcher：并发 4 路 x.chunk.open，逐块校验 sha256 + LimitReader(N+1)
       │    → .part + .part.state 位图续传 → 整文件 sha256 → 原子 rename

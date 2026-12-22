@@ -151,6 +151,9 @@ func (r *peerRegistry) FetchManifest(ctx context.Context, sha core.Hash) (core.F
 	if cl == nil {
 		return core.FileManifest{}, core.E(core.ErrNotFound, "no active peer client for blob %s", sha)
 	}
+	if !cl.HasCap(core.ChunkCaps) {
+		return core.FileManifest{}, core.E(core.ErrUnsupported, "peer does not support %s", core.ChunkCaps)
+	}
 	return cl.FetchManifest(ctx, sha)
 }
 

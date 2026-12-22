@@ -47,7 +47,7 @@ func cmdServe(args []string) int {
 	fs.IntVar(&f.maxPeers, "max-peers", 16, "max concurrent peer sessions")
 	fs.StringVar(&f.secret, "secret", envDefault("P2PDRIVE_SECRET", ""), "node PSK")
 	fs.StringVar(&f.adminToken, "admin-token", envDefault("P2PDRIVE_ADMIN_TOKEN", ""), "api admin token")
-	fs.StringVar(&f.stun, "stun", "", "comma separated STUN host:port list")
+	fs.StringVar(&f.stun, "stun", "", "comma separated STUN URIs (stun:host:port; invalid entries are ignored)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}

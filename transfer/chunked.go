@@ -272,10 +272,11 @@ func (f *ChunkFetcher) Fetch(ctx context.Context, task ChunkTask) error {
 		if task.OnProgress == nil {
 			return
 		}
+		// 进度回调与位图快照放在同一锁序里，避免并发 worker 乱序上报让进度回退。
+		progressMu.Lock()
 		stateMu.Lock()
 		done := bitmapDone(state.Bitmap, m.Chunks)
 		stateMu.Unlock()
-		progressMu.Lock()
 		task.OnProgress(done, m.Size)
 		progressMu.Unlock()
 	}

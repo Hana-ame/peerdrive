@@ -114,7 +114,7 @@ p2pdrive ingest <file> --collection NAME [--path PATH] [--copy] [--storage DIR]
 | `<file>` | 是 | — | 本地文件路径，必须存在且为普通文件 |
 | `--collection NAME` | 是 | — | 目标合集名，满足 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` |
 | `--path PATH` | 否 | `<file>` 的 basename | 合集内条目路径，例如 `movies/movie.mkv`；需通过路径安全校验 |
-| `--copy` | 否 | `false` | 显式复制字节到 `blobs/<sha[:2]>/<sha>`（CAS），不保留外部路径依赖 |
+| `--copy` | 否 | `false` | 显式按 1 MiB 分块把字节复制进 chunk CAS（`blobs/<chunk_sha[:2]>/<chunk_sha>`），不保留外部路径依赖 |
 | `--ref` | 否 | `true` | 兼容旧参数：原地引用（默认行为）；`--ref=false` 等价于 `--copy` |
 | `--storage DIR` | 否 | 通用默认值 | 节点存储目录 |
 
@@ -263,7 +263,7 @@ p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|cl
 行为：
 
 - 进度输出到 stderr（`done/size bytes`）；成功 stdout 输出 `done <bytes> bytes sha=ok`。
-- 已存在 `.part` 时从已有字节续传；全量收完后校验整文件 sha256，不符会失败并删 `.part`。
+- 顺序路径（`blob.open` 回退）已存在 `.part` 时从已有字节续传；分块路径同时依赖 `.part` 与 `.part.state` 位图，`.part` 存在但 state 缺失/不匹配时会清空重来。全量收完后校验整文件 sha256，不符会失败并删 `.part`。
 - 落盘路径经过 `SafeDest` 校验，拒绝路径穿越和已存在父目录的 symlink。
 - 失败时返回退出码 `1`，具体错误在 stderr。
 
@@ -275,7 +275,7 @@ p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download --proto q
 # 浏览器兼容（服务端 classic）
 p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download --proto classic
 
-# 中断后重跑相同命令继续 .part 续传
+# 中断后重跑相同命令继续 .part 续传（分块路径同时依赖 .part.state 位图）
 p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download
 ```
 
