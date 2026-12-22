@@ -40,6 +40,8 @@ describe('console-pages/index.html 单文件约束', () => {
     assert.ok(html.includes('previewOverlay'), '应有预览弹层')
     assert.ok(html.includes('previewImage') && html.includes('previewVideo') && html.includes('previewText'), '应支持图片 / 视频 / 文本预览元素')
     assert.ok(html.includes('c.open('), '预览应通过 SDK open 流读取')
+    assert.ok(html.includes('sha-copy') && html.includes('点击复制完整 sha256'), '应展示完整 sha256 并支持点击复制')
+    assert.ok(!html.includes('复制 sha'), '不应保留单独的复制 sha 按钮')
   })
 
   it('全部 $("id") 引用都能在页面中找到对应元素，且不使用 innerHTML 写远端数据', () => {

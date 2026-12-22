@@ -188,6 +188,8 @@
   .entry-path { font-size: 12.5px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
   .entry-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; color: var(--muted); font-size: 11px; }
   .sep { opacity: .45; }
+  .sha-copy { padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 11px; text-align: left; overflow-wrap: anywhere; word-break: break-all; cursor: pointer; text-underline-offset: 2px; }
+  .sha-copy:hover { color: var(--accent); text-decoration: underline; }
   .entry-size { flex: 0 0 auto; width: 84px; text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .entry-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
   .link-btn { padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 11px; text-decoration: underline; text-underline-offset: 2px; }
@@ -2741,12 +2743,14 @@ class Client {
         const main = el('div', 'entry-main')
         main.append(el('div', 'entry-path mono', entry.path || ''))
         const sub = el('div', 'entry-sub')
-        sub.title = `sha256 ${entry.sha || ''}`
-        sub.append(el('span', 'mono', `sha256 ${shortSha(entry.sha)}`), el('span', 'sep', '·'))
-        const copySha = el('button', 'link-btn', '复制 sha')
-        copySha.type = 'button'
-        copySha.addEventListener('click', () => copyWithToast(String(entry.sha || ''), 'sha256 已复制'))
-        sub.append(copySha)
+        sub.append(el('span', null, 'sha256'))
+        const fullSha = String(entry.sha || '')
+        const shaBtn = el('button', 'sha-copy mono', fullSha)
+        shaBtn.type = 'button'
+        shaBtn.title = '点击复制完整 sha256'
+        shaBtn.setAttribute('aria-label', '复制完整 sha256')
+        shaBtn.addEventListener('click', () => copyWithToast(fullSha, 'sha256 已复制'))
+        sub.append(shaBtn)
         main.append(sub)
         const sizeEl = el('div', 'entry-size', fmtSize(entry.size))
         const actions = el('div', 'entry-actions')
