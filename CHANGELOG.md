@@ -26,7 +26,8 @@
 ### Verification
 
 - GitHub Actions `ci` run `51114191798`（commit `ea1b500`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿。
-- PR #449–#453 均已合入 `1214`。
+- 发布提交 `8d083d0` 的 CI run `51115341204`：三个 job 全绿（发布 tag `v0.1.0-mvp0` 所在提交）。
+- PR #449–#454 均已合入 `1214`。
 
 ### Known limitations
 
