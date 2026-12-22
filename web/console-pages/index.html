@@ -354,17 +354,16 @@
         <li class="step card">
           <div class="step-num">01</div>
           <h4>启动 classic 节点</h4>
-          <p>浏览器通过 WebRTC DataChannel 接入，信令使用 PeerJS 兼容 WebSocket。</p>
-          <pre><code>p2pdrive serve --proto classic \
-  --signal wss://your-peerjs</code></pre>
+          <p>浏览器通过 WebRTC DataChannel 接入，默认使用公共 PeerJS 信令（<code>wss://0.peerjs.com</code>），也可用 <code>--signal</code> 换成自建。</p>
+          <pre><code>p2pdrive serve --proto classic</code></pre>
         </li>
         <li class="step card">
           <div class="step-num">02</div>
           <h4>入库并签发邀请</h4>
           <p>设置共享范围，签发只读 share token；邀请里的 scope 决定浏览器能看到什么。ingest 默认原地引用，不会复制文件（需要独立副本时加 <code>--copy</code>）。</p>
-          <pre><code>p2pdrive share set media
-p2pdrive token --scope media \
-  --signal wss://your-peerjs</code></pre>
+          <pre><code>p2pdrive ingest ./movie.mkv --collection media --path movies/movie.mkv
+p2pdrive share set media
+p2pdrive token --scope media</code></pre>
         </li>
         <li class="step card">
           <div class="step-num">03</div>
@@ -373,7 +372,7 @@ p2pdrive token --scope media \
           <pre><code>p2pdrive://&lt;nodeID&gt;?s=wss%3A%2F%2F…&amp;t=…</code></pre>
         </li>
       </ol>
-      <p class="onboarding-note">提示：网页控制台是只读消费端（浏览 + 下载），不是本地管理 API。浏览器不能使用 <code>d=</code> 直连地址，邀请必须带 <code>s=</code> 信令地址；若出现 404 或鉴权失败，检查 token 的 scope、TTL 以及节点的 <code>--proto classic</code> 配置。</p>
+      <p class="onboarding-note">提示：网页控制台是只读消费端（浏览 + 下载），不是本地管理 API。浏览器不能使用 <code>d=</code> 直连地址，邀请必须带 <code>s=</code> 信令地址（默认公共 PeerJS；若用 <code>--signal ""</code> 关闭信令，浏览器将无法连接）；若出现 404 或鉴权失败，检查 token 的 scope、TTL 以及节点的 <code>--proto classic</code> 配置。</p>
     </section>
   </main>
 

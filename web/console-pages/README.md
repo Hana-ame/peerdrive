@@ -16,15 +16,15 @@
 ## 本地节点准备
 
 ```bash
-# 浏览器只能走 classic（WebRTC DataChannel），且必须提供 s= 信令地址
-p2pdrive serve --proto classic --signal wss://your-peerjs
+# 浏览器只能走 classic（WebRTC DataChannel）；默认信令是公共 PeerJS，可用 --signal 覆盖
+p2pdrive serve --proto classic
 
 # 入库并设置共享范围（ingest 默认原地引用，不复制文件；需要独立副本加 --copy）
 p2pdrive ingest ./movie.mkv --collection media --path movies/movie.mkv
 p2pdrive share set media
 
-# 签发只读 share token 与邀请 URI
-p2pdrive token --scope media --ttl 24h --signal wss://your-peerjs
+# 签发只读 share token 与邀请 URI（邀请自动带 s= 默认公共 PeerJS）
+p2pdrive token --scope media --ttl 24h
 ```
 
 把输出的 `invite: p2pdrive://...` 粘贴到页面，或拼成：
@@ -36,6 +36,7 @@ https://hana-ame.github.io/peerdrive/#u=<urlencoded invite>
 即可自动连接。注意：
 
 - 浏览器不能使用 `d=` 直连地址（`connect()` 会要求 `s=` 信令）；
+- 默认信令是公共 PeerJS（`wss://0.peerjs.com`）；对稳定性/隐私有要求时用 `--signal` 换自建 PeerServer（`--signal ""` 会关闭信令，浏览器无法连接）；
 - `token` 是 bearer 凭证，注意 scope 与 TTL；
 - 页面是只读消费端（浏览 + 下载），不调用本地 HTTP 管理 API；`web/console` 仍是本地管理面。
 
