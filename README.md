@@ -1,79 +1,41 @@
-# peerdrive · 1214
+# peerdrive · GitHub Pages 控制台（`1214-web-console` 分支）
 
-私有 P2P 网盘：**分享（share）→ 浏览（browse）→ 校验保存（save）**。
+本分支用于维护 **只读浏览器控制台**，构建后部署到 GitHub Pages：<https://hana-ame.github.io/peerdrive/>。
 
-一个节点把本地文件发布成共享清单（Collection + ShareSnapshot），另一端的节点或浏览器通过邀请 URI 直连上来浏览、校验并保存文件；零账号、零中心存储、零重框架。
+它不连接任何本地管理 API：打开页面后输入 `p2pdrive://` 邀请 URI，浏览器通过 `classic`（WebRTC DataChannel）直连节点，读取当前 token scope 的 `ShareSnapshot`，浏览图片/视频/文本预览或下载条目。零账号、零中心存储；节点需要以 `--proto classic` 启动。
 
-> 本仓库当前版本是 `1214` orphan 分支上的从零重写（`v0.1.0-mvp0` 为 MVP-0 合流基线预览）。旧 `main` 及其历史只作素材参考，不参与本次代码基线。
+## 当前功能
 
-## 架构：10 个模块、4 层，依赖只向下
-
-```
-L3 入口   cmd/p2pdrive（单二进制）  api（本地 HTTP+SSE）  web（sdk / panel / console）
-L2 业务   rpc（drive 协议）  library（合集+共享）  transfer（取数/保存）
-L1 适配   blob（CAS+SQLite）  net（信令+打洞+多路流）  identity（Ed25519+token+准入）
-L0 内核   core（类型+线上契约+错误码，仅 stdlib）
-```
-
-核心边界：
-
-- **共享面唯一**：对外只暴露带版本的 `ShareSnapshot`，不暴露本地全量索引。
-- **存储**：chunk CAS 路径 `storage/<sha[:2]>/<sha>`，SQLite `blob` + `file_manifest` + `file_chunk`（MVP-1 分块）；外部 ref 零拷贝，未登记/变更 → 404。
-- **线上协议 v1**：一条流一个请求，固定 4 核心方法 `hello / share.get / blob.open / ping`；只加不破；MVP-1 通过 `hello.caps: "chunk.v1"` + additive `x.chunk.manifest / x.chunk.open` 暴露分块，协议仍为 v1。
-- **传输**：`quic`（默认）/ `hy2`（弱网显式启用）/ `classic` 回退；浏览器走 WebRTC DataChannel + 9 字节帧复用。
-- **身份与准入**：Ed25519 nodeID + PSK `secret`（OFFER 先验）+ HMAC `share token`；默认只监听 `127.0.0.1`。
-
-## 模块一览
-
-| 模块 | 层 | 职责 |
-|---|---|---|
-| `core` | L0 | 类型、线上帧、错误码（只 import stdlib） |
-| `blob` | L1 | 内容寻址存储 + SQLite 索引（`blob` / `file_manifest` / `file_chunk`，分块与外部引用） |
-| `net` | L1 | PeerJS 兼容 WS 信令、pion/ICE、QUIC/hy2/classic 会话与多路流 |
-| `identity` | L1 | Ed25519 身份、invite、PSK、HMAC share token、Gate |
-| `library` | L2 | 合集增删改、共享范围 → ShareSnapshot、路径安全 |
-| `transfer` | L2 | `.part` 续传、整文件 sha256 校验、原子改名、进度/取消；`ChunkFetcher` 并发分块 + `.part.state` 位图续传 |
-| `rpc` | L2 | drive 协议 v1 服务端/客户端（核心 4 方法 + `x.chunk.*` 扩展） |
-| `api` | L3 | 本地 HTTP JSON + SSE 管理面 |
-| `web` | L3 | 零依赖 ESM SDK、单文件 `panel.html`、四屏 `console` |
-| `cmd/p2pdrive` | L3 | 单二进制入口：`serve / id / ingest / token / manifest / segments / ls / pull` 已接线 |
+- **浏览**：使用邀请 URI 直连节点（默认信令为邀请里的 `s`，通常是公共 PeerJS `wss://0.peerjs.com`；可自定义）。
+- **分块读取**：节点声明 `chunk.v1` 且从头读取时，`web/sdk` 先取分页 `x.chunk.manifest`，再并发逐块 `x.chunk.open` 并校验每块 SHA-256；旧节点或 `off>0` 回退 `blob.open`。整文件保存完成后校验 SHA-256。
+- **保存**：支持 `showSaveFilePicker` 的浏览器流式写盘；无该 API 时回退内存 Blob，校验通过后才触发下载。
+- **同页面断线续传（P1a）**：整条 WebRTC 连接断开后自动用原 invite 重连，分块模式从已完成块继续、blob 模式按已写字节继续（默认最多 3 次重连）；重连后核对 entry 的 `sha/size`，变化抛 `ERR_ENTRY_CHANGED`。界面显示重连次数与“已续传”进度。
+- **刷新续传（P1b）**：未实现，刷新页面后会从头开始；见 [TODO/gh-pages-resume.md](TODO/gh-pages-resume.md)。
 
 ## 目录
 
 ```
-core/ blob/ net/ identity/ library/ transfer/ rpc/ api/
-web/{sdk,panel,console}/  cmd/p2pdrive/
-docs/spec/{architecture,wire,data-model,security,modules}.md
-docs/adr/{001-ci-only-build,002-dependency-strategy,003-mvp1-chunking}.md
-scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
-约定.md  时间表.md  STATUS.md  CHANGELOG.md
+web/console-pages/      Pages 控制台源码（index.html + build.mjs + README.md）
+web/sdk/                零依赖 ESM SDK（含 Client.reconnect / ChunkBodyReader）
+web/panel/              单文件 panel.html（由 build.mjs 内联 SDK 生成）
+TODO/gh-pages-resume.md P1a 已完成项 / P1b 设计待办
+.github/workflows/      构建并部署 Pages 的工作流
 ```
 
-## 文档入口
+## 开发与部署
 
-- `约定.md`：项目宪法（MVP-0 范围、冻结契约、纪律）
-- `docs/spec/architecture.md`：一页架构速览
-- `docs/spec/modules.md`：模块签名与文件清单
-- `docs/spec/wire.md`：线上协议 v1
-- `docs/spec/data-model.md`：数据模型
-- `docs/spec/security.md`：安全模型与硬测试
-- `docs/cli.md`：CLI 概念（ingest / token）与全部子命令、参数教程
-- `docs/comparison.md`：与 croc、magic-wormhole、FilePizza、LocalSend 等同类工具的对比矩阵
-- `CHANGELOG.md`：版本与发布说明
+- 这是独立分支，基于早期 `1214` 合流点；主线的后续更新（native `pull` 分块接入、e2e 真断言、性能冒烟、文档重写）在 `1214` 分支，尚未合入本分支。
+- Pages 构建与部署由 `.github/workflows/pages.yml`（`Deploy web console to Pages`）负责；推送本分支或手动触发后发布 `web/console-pages/` 产物。
+- 本地不执行构建/测试（遵循项目 CI-only 约束）：`node --test web/sdk`、Go 测试等均由 CI 运行；本地只允许 `node --check`、`node web/console-pages/build.mjs` 等静态检查/产物重建（改页面后需重建 `web/console-pages/index.html` 与相关内联产物并一起提交）。
 
-## 当前状态（v0.1.0-mvp0）
+## 与本地管理台的区别
 
-- 10 个模块的代码与单元测试已合流入 `1214`；`go`（deps / gofmt / build / vet / test / check-deps）、`web`（80 个 node 测试）、`e2e` 三个 CI job 在合流提交上全绿。
-- `cmd/p2pdrive` 已接线：`serve` 组装 identity/blob/library/transfer/net/rpc/api 并启动本地管理面与 P2P accept 循环；`id / ingest / token` 本地可用；`ls / pull` 走真实 invite → net.Dial → rpc；浏览器 classic 与 native 的 DataChannel 握手已对齐（label `ctl` + JSON init）。
-- `blob` 支持外部引用：`p2pdrive ingest <file> --collection NAME [--path PATH]` 默认零拷贝登记外部文件（只记绝对路径 + size/mtime，不复制进 `blobs/`）；只有写入 `blob.db` 的引用可读，源文件缺失、被修改或未登记一律 `NOT_FOUND`（404）；需要独立副本时显式加 `--copy`，CAS 优先。
-- **MVP-1 分块（已合入 `1214`）**：每次 ingest 生成 `FileManifest`（固定 1 MiB 分块；ref 零拷贝同时算块哈希，`--copy` 分块写 CAS）；`blob.open` 透明兼容旧客户端；`hello.caps` 声明 `chunk.v1`，新增 `x.chunk.manifest` / `x.chunk.open`（按 `(scope, fileSha)` 鉴权）；新增 `p2pdrive manifest` / `p2pdrive segments` 与 `transfer.ChunkFetcher`（`.part.state` 位图续传、LimitReader 防超大流、错误分级重试）。Web SDK / GitHub Pages 控制台在节点声明 `chunk.v1` 时通过 manifest + `x.chunk.open` 分块下载/预览并逐块校验 sha256（旧节点自动回退 `blob.open`）。不含分享站/seed/cache/搜索/审核/激励；多源调度留给未来独立 repo。详见 `docs/adr/003-mvp1-chunking.md`。
-- 仍处于 **MVP-0 预览**：`scripts/e2e.sh` 三条黄金（List / Pull / BrowserSave）仍为 `PENDING` 骨架，实网 NAT/TURN 端到端联调与性能冒烟未跑。详见 `STATUS.md` 与 `CHANGELOG.md`。
-- 开发期约束：本地不 `go build` / `go test` / `go vet` / `node --test`，全部编译、测试、静态检查走 GitHub Actions（`.github/workflows/ci.yml`）。
+- **本地管理台**（`p2pdrive serve` 的 `/`）：调本机 `api`，可上传、登记本机文件、签发 token、发起远端拉取；源码 `web/console/`。
+- **Pages 控制台**（本分支）：纯浏览器消费端，只凭邀请 URI 浏览/保存远端节点文件，不能写本地节点，也没有管理 API。
 
-## 邀请 URI（冻结）
+## 已知限制
 
-```
-p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>
-```
+- 浏览器只能走 `classic`，目标节点必须 `--proto classic`；节点与客户端均无 TURN 中转（ICE 仅 STUN），真实公网 NAT 穿透未验收。
+- 没有账号体系；只读 token 泄露后可按 scope 访问，建议使用最小 scope 与较短 TTL。
 
-`nodeID` 固定 Ed25519 公钥指纹；`s` 为信令地址，`t` 为只读 share token，`d` 为可选直连地址。三档可见性：`public` / `unlisted` / `private`。
+主线架构、协议、CLI 与数据模型文档以 `1214` 分支的 `README.md`、`STATUS.md`、`docs/` 为准。
