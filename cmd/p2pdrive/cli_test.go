@@ -1,9 +1,14 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // TestRunExitCodes 覆盖 cmd/p2pdrive 的子命令分发 / flag 解析 / 退出码（在 CI 的 go test 里跑）。
 func TestRunExitCodes(t *testing.T) {
+	tmp := t.TempDir()
 	cases := []struct {
 		name string
 		args []string
@@ -12,22 +17,22 @@ func TestRunExitCodes(t *testing.T) {
 		{"no args", nil, exitUsage},
 		{"unknown command", []string{"nope"}, exitUsage},
 		{"help", []string{"--help"}, exitOK},
-		{"id ok flag", []string{"id", "--storage", "/tmp/x"}, exitError},
+		{"id ok", []string{"id", "--storage", filepath.Join(tmp, "id")}, exitOK},
 		{"id extra arg", []string{"id", "extra"}, exitUsage},
 		{"unknown flag", []string{"id", "--nope"}, exitUsage},
 		{"ingest missing collection", []string{"ingest", "file.bin"}, exitUsage},
-		{"ingest flag after positional", []string{"ingest", "file.bin", "--collection", "colA"}, exitError},
+		{"ingest flag after positional", []string{"ingest", filepath.Join(tmp, "missing.bin"), "--collection", "colA", "--storage", filepath.Join(tmp, "ing")}, exitError},
 		{"share bad sub", []string{"share", "nope"}, exitUsage},
 		{"share set no root", []string{"share", "set"}, exitUsage},
-		{"share show", []string{"share", "show"}, exitError},
+		{"share show", []string{"share", "show", "--storage", filepath.Join(tmp, "share")}, exitOK},
 		{"token missing scope", []string{"token"}, exitUsage},
-		{"token ok", []string{"token", "--scope", "colA", "--ttl", "1h"}, exitError},
+		{"token ok", []string{"token", "--scope", "colA", "--ttl", "1h", "--storage", filepath.Join(tmp, "token")}, exitOK},
 		{"serve hy2 no bandwidth", []string{"serve", "--proto", "hy2"}, exitUsage},
-		{"serve hy2 with bandwidth", []string{"serve", "--proto", "hy2", "--bandwidth", "10"}, exitError},
+		{"serve invalid proto", []string{"serve", "--proto", "nope", "--storage", filepath.Join(tmp, "serve"), "--api", "127.0.0.1:0"}, exitError},
 		{"ls missing uri", []string{"ls"}, exitUsage},
-		{"ls uri flag after positional", []string{"ls", "p2pdrive://x", "--json"}, exitError},
+		{"ls bad uri", []string{"ls", "p2pdrive://x", "--json"}, exitError},
 		{"pull missing path", []string{"pull", "p2pdrive://x"}, exitUsage},
-		{"pull ok", []string{"pull", "p2pdrive://x", "colA/a.bin", "--out", "/tmp/out"}, exitError},
+		{"pull bad uri", []string{"pull", "p2pdrive://x", "colA/a.bin", "--out", filepath.Join(tmp, "out")}, exitError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -35,6 +40,30 @@ func TestRunExitCodes(t *testing.T) {
 				t.Fatalf("run(%v) = %d, want %d", tc.args, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCoreCommands(t *testing.T) {
+	tmp := t.TempDir()
+	storage := filepath.Join(tmp, "store")
+	if got := run([]string{"id", "--storage", storage}); got != exitOK {
+		t.Fatalf("id exit=%d, want %d", got, exitOK)
+	}
+	src := filepath.Join(tmp, "a.txt")
+	if err := os.WriteFile(src, []byte("hello peerdrive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run([]string{"ingest", src, "--storage", storage, "--collection", "colA", "--path", "dir/a.txt"}); got != exitOK {
+		t.Fatalf("ingest exit=%d, want %d", got, exitOK)
+	}
+	if got := run([]string{"share", "set", "--storage", storage, "colA"}); got != exitOK {
+		t.Fatalf("share set exit=%d, want %d", got, exitOK)
+	}
+	if got := run([]string{"share", "show", "--storage", storage}); got != exitOK {
+		t.Fatalf("share show exit=%d, want %d", got, exitOK)
+	}
+	if got := run([]string{"token", "--storage", storage, "--scope", "colA", "--ttl", "1h", "--signal", "wss://signal.example/peerjs"}); got != exitOK {
+		t.Fatalf("token exit=%d, want %d", got, exitOK)
 	}
 }
 

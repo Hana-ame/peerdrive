@@ -1,32 +1,126 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	ossignal "os/signal"
+	"time"
+
+	"github.com/Hana-ame/peerdrive/core"
+	"github.com/Hana-ame/peerdrive/identity"
+	"github.com/Hana-ame/peerdrive/library"
+	peernet "github.com/Hana-ame/peerdrive/net"
+	"github.com/Hana-ame/peerdrive/rpc"
+	"github.com/Hana-ame/peerdrive/transfer"
 )
+
+type remoteConn struct {
+	link *peernet.Link
+	cl   *rpc.Client
+}
+
+func (r *remoteConn) Close() {
+	if r == nil {
+		return
+	}
+	if r.cl != nil {
+		_ = r.cl.Close()
+	}
+	if r.link != nil {
+		_ = r.link.Close()
+	}
+}
+
+// dialInvite 走真实远端链路：ParseInvite → net.Dial（真实信令/直连）→ rpc hello。
+func dialInvite(ctx context.Context, uri, proto, signalOverride string) (*remoteConn, identity.Invite, error) {
+	inv, err := identity.ParseInvite(uri)
+	if err != nil {
+		return nil, identity.Invite{}, err
+	}
+	link, err := peernet.New(peernet.Config{
+		PeerID: randomPeerID(),
+		Proto:  proto,
+		Signal: inv.Signal,
+	})
+	if err != nil {
+		return nil, inv, err
+	}
+	sig := inv.Signal
+	if signalOverride != "" {
+		sig = signalOverride
+	}
+	sess, err := link.Dial(ctx, inv.NodeID, peernet.DialOptions{
+		Signal:  sig,
+		Proto:   proto,
+		Direct:  inv.Direct,
+		Timeout: 20 * time.Second,
+	})
+	if err != nil {
+		_ = link.Close()
+		return nil, inv, err
+	}
+	cl, err := rpc.Dial(ctx, sess, rpc.ClientOptions{Token: inv.Token})
+	if err != nil {
+		_ = sess.Close()
+		_ = link.Close()
+		return nil, inv, err
+	}
+	return &remoteConn{link: link, cl: cl}, inv, nil
+}
 
 // cmdLS 实现 `p2pdrive ls <invite-uri> [--json]`（modules.md §10）。
 func cmdLS(args []string) int {
 	fs := newFlagSet("ls")
-	jsonOut := fs.Bool("json", false, "print the raw ShareSnapshot JSON")
+	jsonOut := fs.Bool("json", false, "print the ShareSnapshot JSON")
+	proto := fs.String("proto", envDefault("P2PDRIVE_PROTO", "quic"), "transport: quic|hy2|classic")
+	signal := fs.String("signal", "", "override the signaling URL from the invite")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: p2pdrive ls <invite-uri> [--json]")
+		fmt.Fprintln(os.Stderr, "usage: p2pdrive ls <invite-uri> [--json] [--proto quic|hy2|classic] [--signal URL]")
 		return exitUsage
 	}
-	// 接线点（D1 先走 memnet，D3 接真 net）：
-	//   identity.ParseInvite → net.Link.Dial → rpc.Dial(token) → ShareGet → 打印清单或 --json 原始 JSON。
-	fmt.Fprintf(os.Stderr, "p2pdrive ls: not wired yet (uri=%s json=%v)\n", fs.Arg(0), *jsonOut)
-	return exitError
+	ctx, stop := ossignal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	conn, _, err := dialInvite(ctx, fs.Arg(0), *proto, *signal)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive ls: %v\n", err)
+		return exitError
+	}
+	defer conn.Close()
+	snap, err := conn.cl.ShareGet(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive ls: %v\n", err)
+		return exitError
+	}
+	if *jsonOut {
+		out := struct {
+			Snapshot core.ShareSnapshot `json:"snapshot"`
+		}{Snapshot: snap}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out); err != nil {
+			fmt.Fprintf(os.Stderr, "p2pdrive ls: %v\n", err)
+			return exitError
+		}
+		return exitOK
+	}
+	for _, c := range snap.Collections {
+		for _, e := range c.Entries {
+			fmt.Printf("%s/%s\t%d\t%s\n", c.Name, e.Path, e.Size, e.Sha)
+		}
+	}
+	return exitOK
 }
 
 // cmdPull 实现 `p2pdrive pull <invite-uri> <collection/entrypath> --out DIR`（modules.md §10）。
 func cmdPull(args []string) int {
 	fs := newFlagSet("pull")
 	out := fs.String("out", ".", "output directory")
-	proto := fs.String("proto", "quic", "transport: quic|hy2|classic")
+	proto := fs.String("proto", envDefault("P2PDRIVE_PROTO", "quic"), "transport: quic|hy2|classic")
 	signal := fs.String("signal", "", "override the signaling URL from the invite")
 	if code, ok := parse(fs, args); !ok {
 		return code
@@ -35,7 +129,59 @@ func cmdPull(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic] [--signal URL]")
 		return exitUsage
 	}
-	// 接线点（D3）：ParseInvite → net.Dial → rpc.Dial → ShareGet → transfer.FindEntry → library.SafeDest → transfer.Manager.Save。
-	fmt.Fprintf(os.Stderr, "p2pdrive pull: not wired yet (uri=%s path=%s out=%s proto=%s signal=%s)\n", fs.Arg(0), fs.Arg(1), *out, *proto, *signal)
-	return exitError
+	ctx, stop := ossignal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	conn, _, err := dialInvite(ctx, fs.Arg(0), *proto, *signal)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
+		return exitError
+	}
+	defer conn.Close()
+	path := fs.Arg(1)
+	snap, err := conn.cl.ShareGet(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
+		return exitError
+	}
+	entry, err := transfer.FindEntry(snap, path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
+		return exitError
+	}
+	dst, err := library.SafeDest(*out, entry.Path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
+		return exitError
+	}
+	tm := transfer.NewManager(transfer.Options{
+		Sources: []transfer.Source{transfer.PeerSource{Client: conn.cl}},
+		OnEvent: func(ev transfer.Event) {
+			switch ev.Type {
+			case transfer.EventProgress:
+				fmt.Fprintf(os.Stderr, "\r%d/%d bytes", ev.Job.Done, ev.Job.Size)
+			case transfer.EventDone:
+				fmt.Fprintln(os.Stderr)
+			}
+		},
+	})
+	id, err := tm.Save(ctx, path, entry, dst)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
+		return exitError
+	}
+	job, werr := tm.Wait(context.Background(), id)
+	if werr != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", werr)
+		return exitError
+	}
+	if job.State != transfer.StateDone {
+		if job.Err != "" {
+			fmt.Fprintf(os.Stderr, "p2pdrive pull: %s: %s\n", job.State, job.Err)
+		} else {
+			fmt.Fprintf(os.Stderr, "p2pdrive pull: %s\n", job.State)
+		}
+		return exitError
+	}
+	fmt.Printf("done %d bytes sha=ok\n", job.Size)
+	return exitOK
 }

@@ -9,6 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Hana-ame/peerdrive/blob"
+	"github.com/Hana-ame/peerdrive/core"
+	"github.com/Hana-ame/peerdrive/identity"
+	"github.com/Hana-ame/peerdrive/library"
 )
 
 // 退出码（modules.md §10）：0 成功；1 运行错；2 用法错。
@@ -152,9 +157,15 @@ func cmdID(args []string) int {
 		fmt.Fprintf(os.Stderr, "p2pdrive id: unexpected argument %q\n", fs.Arg(0))
 		return exitUsage
 	}
-	// 接线点（D1 后，等 Lane A identity 合流）：identity.LoadOrCreateKey(<storage>/node.key) → 打印 nodeID。
-	fmt.Fprintf(os.Stderr, "p2pdrive id: not wired yet (needs identity; storage=%s)\n", *storage)
-	return exitError
+	key, err := identity.LoadOrCreateKey(filepath.Join(*storage, "node.key"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive id: %v\n", err)
+		return exitError
+	}
+	nodeID := key.NodeID()
+	inv := identity.Invite{NodeID: nodeID, Signal: envDefault("P2PDRIVE_SIGNAL", "")}
+	fmt.Printf("nodeID: %s\ninvite: %s\n", nodeID, inv.String())
+	return exitOK
 }
 
 func cmdIngest(args []string) int {
@@ -169,9 +180,44 @@ func cmdIngest(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: p2pdrive ingest <file> --collection NAME [--path PATH] [--storage DIR]")
 		return exitUsage
 	}
-	// 接线点（Lane B 合流后）：blob.Put + library.AddEntry。
-	fmt.Fprintf(os.Stderr, "p2pdrive ingest: not wired yet (file=%s collection=%s path=%s storage=%s)\n", fs.Arg(0), *collection, *path, *storage)
-	return exitError
+	file := fs.Arg(0)
+	store, err := blob.Open(*storage)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
+		return exitError
+	}
+	defer store.Close()
+	lib, err := library.Open(*storage)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
+		return exitError
+	}
+	entryPath := *path
+	if entryPath == "" {
+		entryPath = filepath.Base(file)
+	}
+	if err := library.ValidEntryPath(entryPath); err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive ingest: invalid path %q: %v\n", entryPath, err)
+		return exitError
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
+		return exitError
+	}
+	defer f.Close()
+	sha, size, err := store.PutNamed(f, filepath.Base(file))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
+		return exitError
+	}
+	col, err := lib.AddEntry(*collection, core.Entry{Path: entryPath, Sha: sha, Size: size})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive ingest: %v\n", err)
+		return exitError
+	}
+	fmt.Printf("ingested %s/%s sha=%s size=%d\n", col.Name, entryPath, sha, size)
+	return exitOK
 }
 
 func cmdShare(args []string) int {
@@ -189,9 +235,22 @@ func cmdShare(args []string) int {
 		fmt.Fprintln(os.Stderr, "p2pdrive share set: at least one root is required (e.g. colA or colA/dir)")
 		return exitUsage
 	}
-	// 接线点（Lane B 合流后）：library.SetScope / library.Scope。
-	fmt.Fprintf(os.Stderr, "p2pdrive share %s: not wired yet (storage=%s roots=%v)\n", sub, *storage, fs.Args())
-	return exitError
+	lib, err := library.Open(*storage)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive share %s: %v\n", sub, err)
+		return exitError
+	}
+	switch sub {
+	case "set":
+		if err := lib.SetScope(library.Scope{Roots: fs.Args()}); err != nil {
+			fmt.Fprintf(os.Stderr, "p2pdrive share set: %v\n", err)
+			return exitError
+		}
+		fmt.Printf("roots: %s\n", strings.Join(lib.Scope().Roots, ", "))
+	case "show":
+		fmt.Printf("roots: %s\n", strings.Join(lib.Scope().Roots, ", "))
+	}
+	return exitOK
 }
 
 func cmdToken(args []string) int {
@@ -207,7 +266,18 @@ func cmdToken(args []string) int {
 		fmt.Fprintln(os.Stderr, "p2pdrive token: --scope is required")
 		return exitUsage
 	}
-	// 接线点（Lane A 合流后）：identity.LoadOrCreateKey + Gate.IssueToken + Invite.String。
-	fmt.Fprintf(os.Stderr, "p2pdrive token: not wired yet (scope=%s ttl=%s storage=%s signal=%s)\n", *scope, *ttl, *storage, *signal)
-	return exitError
+	key, err := identity.LoadOrCreateKey(filepath.Join(*storage, "node.key"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive token: %v\n", err)
+		return exitError
+	}
+	gate := identity.NewGate(key, identity.Policy{})
+	tok, err := gate.IssueToken(*scope, *ttl)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "p2pdrive token: %v\n", err)
+		return exitError
+	}
+	inv := identity.Invite{NodeID: key.NodeID(), Signal: *signal, Token: tok}
+	fmt.Printf("token: %s\ninvite: %s\n", tok, inv.String())
+	return exitOK
 }
