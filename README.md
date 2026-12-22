@@ -74,7 +74,7 @@ scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
 - `blob` 支持外部引用：`p2pdrive ingest <file> --collection NAME [--path PATH]` 默认零拷贝登记外部文件（只记绝对路径 + size/mtime，不复制进 `blobs/`）；只有写入 `blob.db` 的引用可读，源文件缺失、被修改或未登记一律 `NOT_FOUND`（404）；需要独立副本时显式加 `--copy`，CAS 优先。
 - **MVP-1 分块（已合入 `1214`）**：每次 ingest 生成 `FileManifest`（固定 1 MiB 分块；ref 零拷贝同时算块哈希，`--copy` 分块写 CAS）；`blob.open` 透明兼容旧客户端；`hello.caps` 声明 `chunk.v1`，新增 `x.chunk.manifest` / `x.chunk.open`（按 `(scope, fileSha)` 鉴权）；新增 `p2pdrive manifest` / `p2pdrive segments` 与 `transfer.ChunkFetcher`（`.part.state` 位图续传、LimitReader 防超大流、错误分级重试）。`p2pdrive pull` 与本地管理台传输在对方声明 `chunk.v1` 时优先走 `ChunkFetcher` 并发分块下载，旧节点/无 manifest 自动回退 `blob.open` 顺序续传；Web SDK 在节点声明 `chunk.v1` 时通过 manifest + `x.chunk.open` 分块下载/预览并逐块校验 sha256（旧节点自动回退 `blob.open`），Pages 控制台支持同页面断线自动重连续传。不含分享站/seed/cache/搜索/审核/激励；多源调度留给未来独立 repo。详见 `docs/adr/003-mvp1-chunking.md`。
 - **e2e 三条黄金已换真断言**：`scripts/e2e.sh` 在 CI 中真实启动 `p2pdrive serve`，验证 List（真实 `ls --json` snapshot sha/size）、Pull（2.5 MiB 三块分块下载 + `.part.state` 位图续传 + 整文件 sha）、BrowserSave（真实 headless Chrome + `web/sdk` 保存并独立校验 sha）；另有性能冒烟脚本 `scripts/smoke-perf.sh`（CI 运行并输出吞吐读数，无硬性阈值）。
-- 仍处于 **MVP-0 预览**：实网 NAT/TURN 端到端联调未跑（需要真实网络/TURN 环境）。详见 `STATUS.md` 与 `CHANGELOG.md`。
+- 仍处于 **MVP-0 预览**：实网 NAT 穿透联调未跑（当前 ICE 只配置 STUN，无 TURN 中转兜底；需要真实公网环境）。详见 `STATUS.md` 与 `CHANGELOG.md`。
 - 开发期约束：本地不 `go build` / `go test` / `go vet` / `node --test`，全部编译、测试、静态检查走 GitHub Actions（`.github/workflows/ci.yml`）。
 
 ## 邀请 URI（冻结）

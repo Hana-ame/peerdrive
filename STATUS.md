@@ -6,5 +6,5 @@
 - e2e（branch `1214-native-chunk`）：`scripts/e2e.sh` 三条黄金已换真断言——List（真实 `ls --json` 校验 sha/size）、Pull（2.5 MiB 分块 + `.part.state` 位图续传 + 整文件 sha）、BrowserSave（真实 headless Chrome + `web/sdk` 保存并独立校验 sha）；CI 运行全绿。另有 `scripts/smoke-perf.sh` 性能冒烟输出吞吐读数。
 - Pages 控制台（branch `1214-web-console`）：同页面断线自动重连续传（P1a）已实现并通过 CI；P1b（刷新页面后续传）仍待办。
 - 明确不做：分享站 / seed / cache / 搜索 / 审核 / 激励 / 多源调度器本身（未来另起 repo）。
-- 待办：实网 NAT/TURN 端到端联调（需要真实网络/TURN 环境）。
+- 待办：实网 NAT 穿透端到端联调（当前仅配置 STUN，无 TURN 中转支持；需要真实公网环境）。
 - 说明：lane 分支命名由 `1214/<lane>` 改为 `1214-<lane>`（GitHub ref 不能与分支 `1214` 并存）；CI 由 push/pull_request 触发。

@@ -83,5 +83,5 @@
 ### Known limitations
 
 - `cmd/p2pdrive` 的 `serve / ls / pull / ingest / share / token` 尚未完成真实模块接线（当前输出 `not wired yet`）；`scripts/e2e.sh` 三条黄金（List / Pull / BrowserSave）仍为 `PENDING` 骨架。
-- `rpc.Deps` / `api.Deps` 的端口类型适配器仍待对齐；实网 NAT/TURN 端到端联调与性能冒烟未跑。
+- `rpc.Deps` / `api.Deps` 的端口类型适配器仍待对齐；实网 NAT 穿透联调（仅 STUN，无 TURN 中转）与性能冒烟未跑。
 - 本版本为 MVP-0 合流基线 pre-release，不建议作为最终用户可用版本分发。
