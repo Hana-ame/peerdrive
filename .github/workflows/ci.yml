@@ -63,7 +63,7 @@ jobs:
           fi
 
   e2e:
-    name: e2e (golden: List / Pull / BrowserSave)
+    name: "e2e (golden: List / Pull / BrowserSave)"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
