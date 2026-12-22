@@ -45,7 +45,7 @@ type hy2Outbound struct {
 	inbox chan Stream
 }
 
-func (o *hy2Outbound) TCP(string) (stdnet.Conn, error) {
+func (o *hy2Outbound) TCP(*hyServer.RequestInfo, string) (stdnet.Conn, error) {
 	a, b := stdnet.Pipe()
 	select {
 	case o.inbox <- netConnStream{b}:
@@ -57,7 +57,7 @@ func (o *hy2Outbound) TCP(string) (stdnet.Conn, error) {
 	}
 }
 
-func (o *hy2Outbound) UDP(string) (hyServer.UDPConn, error) {
+func (o *hy2Outbound) UDP(*hyServer.RequestInfo, string) (hyServer.UDPConn, error) {
 	return nil, errors.New("net: hy2 udp unsupported")
 }
 
