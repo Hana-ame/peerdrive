@@ -46,7 +46,10 @@
 
 - GitHub Actions `ci` run `51123233065`（commit `8efbdaf`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿（`go` 含新增 CLI 接线及 `cli_test.go` 用例）。
 - GitHub Actions `ci` run `51126962042`（commit `01a9d9e`，branch `1214`）：`go`、`web`、`e2e` 三个 job 全绿（含外部引用 `blob`/CLI 测试）。
-- MVP-1 分块改动待 push `1214-chunk` 后由 GitHub Actions 验证（本地 CI-only 约束不运行构建/测试）。
+- GitHub Actions `ci` run `51162912495`（commit `972f6d9`，branch `1214-native-chunk`）：`go`、`web`、`e2e` 全绿；e2e 三条真断言 PASS（List / Pull 含位图续传 / BrowserSave），perf smoke `32 MiB pull in 323 ms (~99.1 MiB/s, loopback quic, chunk.v1, sha=ok)`。
+- GitHub Actions `ci` run `51162475696`（commit `c6208c0`，branch `1214-web-console`）：`go`、`web`、`e2e` 全绿（含 SDK 断线重连续传/entry 变化测试）；Pages workflow run `51163609531` 部署成功（commit `745a78f`）。
+- PR #461 已合入 `1214`（merge commit `6c7cc95`）；合并后 `ci` run `51163664571`：`go`、`web`、`e2e` 全绿。
+- 本地 CI-only 约束未变：未在本地运行 `go build/go test/go vet/node --test`。
 
 ## v0.1.0-mvp0 — 2026-12-23
 
