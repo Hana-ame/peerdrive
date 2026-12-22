@@ -1,0 +1,95 @@
+name: release
+
+# Tag push 触发跨平台编译并把产物上传到对应 GitHub Release；
+# 也可以在 Actions 页面或 gh workflow run 手动指定已有 tag 重跑。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag, e.g. v0.4.0-mvp1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.asset }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            asset: p2pdrive-linux-amd64
+          - goos: linux
+            goarch: arm64
+            asset: p2pdrive-linux-arm64
+          - goos: windows
+            goarch: amd64
+            asset: p2pdrive-windows-amd64.exe
+          - goos: windows
+            goarch: arm64
+            asset: p2pdrive-windows-arm64.exe
+          - goos: darwin
+            goarch: amd64
+            asset: p2pdrive-darwin-amd64
+          - goos: darwin
+            goarch: arm64
+            asset: p2pdrive-darwin-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+          cache: false
+      - name: build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w" -o "dist/${{ matrix.asset }}" ./cmd/p2pdrive
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    name: publish release assets
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for i in $(seq 1 20); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              break
+            fi
+            echo "waiting for release $TAG..."
+            sleep 3
+          done
+          gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" dist/* --clobber
