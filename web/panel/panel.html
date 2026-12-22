@@ -974,7 +974,7 @@ function randomId(bytes = 8) {
 
 /**
  * establish({ signaling, nodeId, iceServers?, timeoutMs?, RTCPeerConnectionImpl?, connectionId?, metadata?, label? })
- *   -> Promise<{ pc, dc, connectionId, label, close() }>（DC open 时 resolve；失败/超时 reject ERR_CONNECT）。
+ *   -> Promise<{ pc, dc, connectionId, label, close() }>（DC open 时 resolve；失败/超时 reject ERR.CONNECT）。
  */
 function establish(opts = {}) {
   return new Promise((resolve, reject) => {
@@ -1144,7 +1144,7 @@ function ctlHandshake(dc, opts = {}) {
     let settled = false
     let timer = 0
     let onMessage = null
-    const onClose = () => finish(new SdkError(ERR_CONNECT, 'data channel closed during ctl handshake'))
+    const onClose = () => finish(new SdkError(ERR.CONNECT, 'data channel closed during ctl handshake'))
     const cleanup = () => {
       clearTimeout(timer)
       if (dc && dc.onmessage === onMessage) dc.onmessage = null
@@ -1158,11 +1158,11 @@ function ctlHandshake(dc, opts = {}) {
       else resolve()
     }
     if (!dc || typeof dc.send !== 'function') {
-      finish(new SdkError(ERR_CONNECT, 'ctl handshake: missing data channel'))
+      finish(new SdkError(ERR.CONNECT, 'ctl handshake: missing data channel'))
       return
     }
     if (dc.readyState === 'closed' || dc.readyState === 'closing') {
-      finish(new SdkError(ERR_CLOSED, 'data channel is closed'))
+      finish(new SdkError(ERR.CLOSED, 'data channel is closed'))
       return
     }
     timer = setTimeout(() => finish(new SdkError(ERR.TIMEOUT, `ctl handshake timeout after ${timeoutMs}ms`)), timeoutMs)
@@ -1171,29 +1171,29 @@ function ctlHandshake(dc, opts = {}) {
       try {
         m = JSON.parse(decodeCtl(ev && ev.data))
       } catch (e) {
-        finish(new SdkError(ERR_PROTOCOL, 'bad ctl handshake message: ' + ((e && e.message) || e)))
+        finish(new SdkError(ERR.PROTOCOL, 'bad ctl handshake message: ' + ((e && e.message) || e)))
         return
       }
       if (!m || typeof m !== 'object') {
-        finish(new SdkError(ERR_PROTOCOL, 'bad ctl handshake message'))
+        finish(new SdkError(ERR.PROTOCOL, 'bad ctl handshake message'))
         return
       }
       if (m.type === 'error') {
-        finish(new SdkError(ERR_CONNECT, 'peer rejected ctl handshake: ' + (m.error || 'error')))
+        finish(new SdkError(ERR.CONNECT, 'peer rejected ctl handshake: ' + (m.error || 'error')))
         return
       }
       if (m.type === 'init' && m.proto === 'classic') {
         finish(null)
         return
       }
-      finish(new SdkError(ERR_PROTOCOL, 'unexpected ctl handshake message: ' + JSON.stringify(m)))
+      finish(new SdkError(ERR.PROTOCOL, 'unexpected ctl handshake message: ' + JSON.stringify(m)))
     }
     dc.onmessage = onMessage
     dc.onclose = onClose
     try {
       dc.send(new TextEncoder().encode(JSON.stringify(CTL_INIT)))
     } catch (e) {
-      finish(new SdkError(ERR_CONNECT, 'ctl handshake send failed: ' + ((e && e.message) || e)))
+      finish(new SdkError(ERR.CONNECT, 'ctl handshake send failed: ' + ((e && e.message) || e)))
     }
   })
 }
