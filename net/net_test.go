@@ -500,6 +500,20 @@ func runLinkContract(t *testing.T, signal, proto string) {
 		nStreams = 2
 		size     = 1 << 20
 	)
+	var wg sync.WaitGroup
+	errc := make(chan error, nStreams*4)
+	readFull := func(st Stream, want []byte, tag string) {
+		buf := make([]byte, len(want))
+		_ = st.SetReadDeadline(time.Now().Add(45 * time.Second))
+		if _, err := io.ReadFull(st, buf); err != nil {
+			errc <- fmt.Errorf("%s: %w", tag, err)
+			return
+		}
+		if !bytes.Equal(buf, want) {
+			errc <- fmt.Errorf("%s: data mismatch", tag)
+		}
+	}
+
 	dstreams := make([]Stream, nStreams)
 	openCtx, openCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer openCancel()
@@ -510,6 +524,20 @@ func runLinkContract(t *testing.T, signal, proto string) {
 		}
 		dstreams[i] = st
 	}
+	// QUIC 流是懒打开的：对端要等该流的首字节到达，AcceptStream 才会把它交出来。
+	// 所以 dialer 侧的写必须先起跑，不能等 listener AcceptStream 完再写（否则互等）。
+	for i := 0; i < nStreams; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = dstreams[i].SetWriteDeadline(time.Now().Add(45 * time.Second))
+			if _, err := dstreams[i].Write(pattern(i, size)); err != nil {
+				errc <- fmt.Errorf("d%d write: %w", i, err)
+			}
+		}()
+	}
+
 	lstreams := make([]Stream, nStreams)
 	for i := 0; i < nStreams; i++ {
 		st, err := ls.AcceptStream()
@@ -527,29 +555,9 @@ func runLinkContract(t *testing.T, signal, proto string) {
 		defer func() { _ = st.Close() }()
 	}
 
-	var wg sync.WaitGroup
-	errc := make(chan error, nStreams*4)
-	readFull := func(st Stream, want []byte, tag string) {
-		buf := make([]byte, len(want))
-		_ = st.SetReadDeadline(time.Now().Add(45 * time.Second))
-		if _, err := io.ReadFull(st, buf); err != nil {
-			errc <- fmt.Errorf("%s: %w", tag, err)
-			return
-		}
-		if !bytes.Equal(buf, want) {
-			errc <- fmt.Errorf("%s: data mismatch", tag)
-		}
-	}
 	for i := 0; i < nStreams; i++ {
 		i := i
-		wg.Add(4)
-		go func() {
-			defer wg.Done()
-			_ = dstreams[i].SetWriteDeadline(time.Now().Add(45 * time.Second))
-			if _, err := dstreams[i].Write(pattern(i, size)); err != nil {
-				errc <- fmt.Errorf("d%d write: %w", i, err)
-			}
-		}()
+		wg.Add(3)
 		go func() {
 			defer wg.Done()
 			readFull(lstreams[i], pattern(i, size), fmt.Sprintf("l%d read", i))

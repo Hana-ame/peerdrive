@@ -171,6 +171,8 @@ func (s *quicSession) Close() error {
 	return nil
 }
 
+// OpenStream 打开一条 QUIC 流。注意 quic-go 的流是懒打开的：对端只有在收到该流首字节后，
+// AcceptStream 才会返回它（调用方先写数据 / 并发写，不要等对端 Accept 后再写）。
 func (s *quicSession) OpenStream(ctx context.Context) (Stream, error) {
 	select {
 	case <-s.done:
