@@ -1,6 +1,6 @@
 # p2pdrive 管理台（Web 管理薄层）
 
-> 相关文档：[README](../README.md) · [CLI 用法与参数教程](cli.md) · [api 模块说明](../api/README.md) · [web/console 源码](../web/console/index.html) · [PR #456](https://github.com/Hana-ame/peerdrive/pull/456)
+> 相关文档：[README](../README.md) · [CLI 用法与参数教程](cli.md) · [api 模块说明](../api/README.md) · [web/console 源码](../web/console/index.html)
 
 ## 概览
 
@@ -143,6 +143,16 @@ p2pdrive serve --storage ./node \
 
 “鉴权 = 是”表示设置了 `--admin-token` 时需要 `Authorization: Bearer <token>`、`?token=` 或 `pd_admin` cookie；未设置 token 时仅允许回环地址访问。
 
+## Pages 控制台（独立分支 `1214-web-console`）
+
+除本地管理台外，仓库另有分支 `1214-web-console` 专门维护网页端控制台，构建产物部署到 GitHub Pages：<https://hana-ame.github.io/peerdrive/>。
+
+- 它只使用浏览器端 `web/sdk`（WebRTC `classic` + 邀请 URI）读取远端节点，不连接本地 `api`，不能上传/登记文件；
+- 目标节点需要以 `--proto classic` 启动，并签发对应 scope 的 invite；
+- 当前已实现同页面断线自动重连续传（P1a）：断线后用原 invite 重连，`ChunkBodyReader` 按 `startIndex` 续读 / blob 模式按 `off` 续读，重连后核对 entry 的 sha/size（变化抛 `ERR_ENTRY_CHANGED`），界面显示重连次数与已续传进度；
+- 刷新页面后续传（P1b）仍待办；
+- 本地管理台（本节以上）与 Pages 控制台是两套入口，互不替代。
+
 ## 内嵌
 
 管理台静态文件通过 Go `//go:embed` 内嵌进 `p2pdrive` 二进制，由 [web/console/embed.go](../web/console/embed.go) 导出 `console.FS`，在 [cmd/p2pdrive/serve.go](../cmd/p2pdrive/serve.go) 中通过 `api.Deps.ConsoleFS` 注入。`serve` 不再从工作目录或可执行文件旁查找 `web/console`：
@@ -154,6 +164,8 @@ p2pdrive serve --storage ./node \
 - 若未注入 `ConsoleFS` 且未设置 `ConsoleDir`，`/` 返回 404 和 `management web not available: console assets not embedded`。
 
 ## 开发与验证
+
+以下检查由 GitHub Actions 运行（本地不执行 Go/Node 测试，见 `docs/adr/001-ci-only-build.md`）：
 
 ```bash
 go test ./...
@@ -181,4 +193,3 @@ node --check web/console/console.js
 - [api/web.go](../api/web.go)
 - [api/web_test.go](../api/web_test.go)
 - [cmd/p2pdrive/serve.go](../cmd/p2pdrive/serve.go)
-- [PR #456](https://github.com/Hana-ame/peerdrive/pull/456)

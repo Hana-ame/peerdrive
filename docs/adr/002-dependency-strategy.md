@@ -1,24 +1,23 @@
-# ADR-002：依赖策略 —— go.mod 最小化 + CI `go mod tidy` 兜底
+# ADR-002：依赖策略 —— go.mod 显式锁定 + CI `go mod tidy` 检查
 
-- 日期：2026-12-22
+- 日期：2026-12-22（2026-12-23 按现状更新）
 - 状态：已采纳
-- 相关：`.github/workflows/ci.yml`（`deps (go mod tidy)` step）、`go.mod`、`约定.md` §9、`时间表.md` §1
+- 相关：`.github/workflows/ci.yml`、`go.mod`、`go.sum`、`约定.md` §9
 
 ## 背景
 
-- 本地不 build（ADR-001），D0 没法在本地跑 `go build` / `go test` 来生成 `go.sum`：所以 D0 的 `go.mod` 只有 `module github.com/Hana-ame/peerdrive` + `go 1.22`，没有 require / go.sum。
-- lane 很快就 import 外部包：Lane A（`pion/ice/v4`、`pion/webrtc/v4`、`quic-go`、hysteria core v2、`gorilla/websocket`），Lane B / D（`modernc.org/sqlite`）。
-- `go.mod` 没有 require 时 `go build ./...` 会直接红（`no required module provides package ...`），lane 会被卡死。
+- 本地不 build（ADR-001），并行开发期间 `go.mod` 需要由单一角色维护，避免各 lane 冲突。
+- 外部依赖集中在 `net`（pion ice/stun/webrtc、quic-go、hysteria core/v2、gorilla/websocket）与 `blob`（modernc.org/sqlite）。
 
 ## 决定
 
-1. `ci.yml` 的每个 Go job 在 build 之前先跑 `go mod tidy`（在 CI 工作区按需补 require + go.sum，**不回写仓库**）→ lane 只管写 import，CI 能过。
-2. `go.mod` / `go.sum` 仍**只有 Integrator 能改**；合流窗里若 CI 的 `deps` 步显示 go.mod/go.sum 有 diff，由 Integrator 把 CI 算出的版本落库（或本地仅跑 `go mod tidy` 生成，不编译）。
-3. 依赖清单保持最小：只允许 `约定.md` §6 / `时间表.md` 点名的 6 个库；新增其他库必须 `[api-change]` + 新 ADR。
-4. 不引 ORM / 日志库 / 框架；`core` 仍只 stdlib。
+1. `go.mod` / `go.sum` 由 Integrator 统一落库，当前为 `go 1.26.0`，直接 `require` 上述 7 个直接依赖（其余为间接依赖）。
+2. CI 的 Go job 在 build 前运行 `go mod tidy` 并检查工作区 diff；若依赖声明不完整或不 tidy，CI 失败，由提交者补齐后重新推送（不在 CI 工作区回写仓库）。
+3. 不引 ORM / 日志库 / DI 框架；`core` 只 import 标准库；新依赖需要单独说明理由。
+4. 依赖版本以仓库中的 `go.mod` / `go.sum` 为准，不以文档中的历史描述为准。
 
 ## 后果
 
-- lane 不会因为 go.mod 缺 require 被 CI 卡住；"go.mod 漂移"由 Integrator 在合流窗收敛。
-- `go.sum` 落库前由 CI 每次现算（setup-go 用 `stable`，网络可用）。
-- 若某依赖要求更高 Go 版本，`go mod tidy` 可能自动上抬 go.mod 的 `go` 指令——以 CI 输出为准，由 Integrator 提交。
+- 本地不需要也不能通过 `go build` 生成 `go.sum`；依赖验证以 CI 的 tidy 检查结果为准。
+- `go mod tidy` 可能因新依赖要求上抬 `go` 指令；以 CI 输出为准提交。
+- `go.mod` 中出现的间接依赖（例如 `pion/turn`）只是依赖树带进来的模块，不代表项目启用了对应能力；当前 ICE 明确只配置 STUN，无 TURN 支持。

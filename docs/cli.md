@@ -49,7 +49,7 @@ p2pdrive serve [flags]
 | `--max-peers N` | `16` | 最大并发 peer 会话数 |
 | `--secret S` | `$P2PDRIVE_SECRET` 或空 | 节点级 PSK；设置后 `quic`/`hy2` 对端需使用相同 secret。当前 CLI `ls`/`pull` 没有 `--secret` 参数，跨节点 CLI 连接建议默认留空，用 share token 做准入 |
 | `--admin-token T` | `$P2PDRIVE_ADMIN_TOKEN` 或空 | 本地 API 管理员 token；为空时仅允许回环访问，API 监听非回环地址必须设置 |
-| `--stun LIST` | 空 | 逗号分隔的 STUN `host:port` 列表；空使用内置公共 STUN 列表 |
+| `--stun LIST` | 空 | 逗号分隔的 STUN URI 列表（`stun:host:port`，例如 `stun:stun.example.com:3478`）；空使用内置公共 STUN 列表；格式非法的条目会被忽略。当前 ICE 仅配置 STUN，没有 TURN 中转支持 |
 
 补充：
 
@@ -59,6 +59,7 @@ p2pdrive serve [flags]
 - 监听非回环地址（如 `0.0.0.0:7460`）时必须设置 `--admin-token`，否则 `serve` 直接拒绝启动；未设置 token 时管理台和 API 都只允许回环访问。
 - 浏览器端（`web/panel/panel.html`）只能走 `classic`，所以给浏览器供文件的节点用 `p2pdrive serve --proto classic`；CLI 互传用默认 `quic`。
 - 默认信令是公共 PeerJS（`wss://0.peerjs.com`，客户端自动拼 `/peerjs?key=peerjs...`）；信令只交换连接信息，文件数据仍走 P2P。公共云无 SLA 且与他人共享，正式使用可 `--signal` 或 `P2PDRIVE_SIGNAL` 换自建 PeerServer；隐私敏感场景可用 `--signal ""` 关闭信令（仅直连）。
+- ICE 目前只配置 STUN（上方 `--stun`），没有 TURN 中转；真实公网 NAT 穿透未做端到端验证。
 - `serve` 收到 Ctrl+C 后优雅关闭。
 - API 的 `P2PDRIVE_PULL_PROTO` 环境变量可选，用于 `/api/transfers` 远端拉取默认协议（默认 `quic`）。
 
@@ -347,7 +348,7 @@ p2pdrive segments <chunk_sha> --storage ./nodeA
 
 | 变量 | 使用命令 | 说明 |
 |---|---|---|
-| `P2PDRIVE_STORAGE` | `serve/id/ingest/token` | 默认 storage 目录 |
+| `P2PDRIVE_STORAGE` | `serve/id/ingest/token/manifest/segments` | 默认 storage 目录 |
 | `P2PDRIVE_API` | `serve` | 默认 API 监听地址 |
 | `P2PDRIVE_SIGNAL` | `serve/token/id` | 覆盖默认信令地址（默认 `wss://0.peerjs.com`，公共 PeerJS） |
 | `P2PDRIVE_PROTO` | `serve/ls/pull` | 默认传输协议 |

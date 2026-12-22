@@ -15,7 +15,7 @@
 - 唯一验证入口：push 到 `1214` 或 `1214/**` 触发 workflow `ci`，三个 job：
   - `go`：deps(`go mod tidy`) → gofmt → `go build ./...` → `go vet ./...` → `go test ./...` → `bash scripts/check-deps.sh`
   - `web`：存在 `web/sdk/*.test.mjs` 时 `node --test web/sdk`
-  - `e2e`：`bash scripts/e2e.sh`（三条黄金 List / Pull / BrowserSave；当前为骨架，PENDING 算通过，接线后启用断言）
+  - `e2e`：`bash scripts/e2e.sh`（三条黄金 List / Pull / BrowserSave 真断言）+ `bash scripts/smoke-perf.sh`（32 MiB 回环吞吐冒烟）
 - 本地只允许：编辑文件、`git` 操作、`gofmt -w`（格式化不是 build）。
 - "CI 未绿不算完成、不合流"：lane 分支自己的 push 触发 `ci`，红了修到绿再汇报。
 
