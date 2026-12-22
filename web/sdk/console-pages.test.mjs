@@ -40,6 +40,8 @@ describe('console-pages/index.html 单文件约束', () => {
     assert.ok(html.includes('previewOverlay'), '应有预览弹层')
     assert.ok(html.includes('previewImage') && html.includes('previewVideo') && html.includes('previewText'), '应支持图片 / 视频 / 文本预览元素')
     assert.ok(html.includes('c.open('), '预览应通过 SDK open 流读取')
+    assert.ok(html.includes('x.chunk.manifest') && html.includes('x.chunk.open'), '应包含 chunk.v1 分块读取支持')
+    assert.ok(html.includes('supportsChunks') && html.includes('分块'), '控制台应识别并展示分块模式')
     assert.ok(html.includes('sha-copy') && html.includes('点击复制完整 sha256'), '应展示完整 sha256 并支持点击复制')
     assert.ok(!html.includes('复制 sha'), '不应保留单独的复制 sha 按钮')
     assert.ok(!html.includes('share set'), '控制台说明不应再出现已删除的 share set 命令')

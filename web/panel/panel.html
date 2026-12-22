@@ -542,14 +542,24 @@ class Mux {
   }
 }
 // ---- web/sdk/rpc.js ----
-// rpc.js — drive 协议 v1 客户端（4 个方法：hello / share.get / blob.open / ping）。
+// rpc.js — drive 协议 v1 客户端（核心 4 方法 hello / share.get / blob.open / ping + additive x.chunk.*）。
 // 一条 mux 流一个请求：首帧 = 4 字节大端长度 + UTF-8 JSON（与 core.WriteMsg 同格式）；
 // 成功响应首帧 `{"ok":true,...平铺}`；错误 `{"ok":false,"code":"...","msg":"..."}`；
-// blob.open 的首帧之后同一流直接跟 n 字节原始数据（无长度帧）。
+// blob.open / x.chunk.open 的首帧之后同一流直接跟原始数据（无长度帧）。
 
 const PROTOCOL_VERSION = 1
+const CHUNK_CAP = 'chunk.v1'
 const MAX_MSG = 1 << 20 // core.MaxMsg
 const BODY_CHUNK = 256 * 1024
+const SHA_RE = /^[0-9a-f]{64}$/
+
+function isHash(v) {
+  return typeof v === 'string' && SHA_RE.test(v)
+}
+
+function isSafeNat(v) {
+  return Number.isSafeInteger(v) && v >= 0
+}
 
 /** encodeMsg(obj) -> Uint8Array：4 字节大端长度前缀 + UTF-8 JSON（= Go core.WriteMsg 字节）。 */
 function encodeMsg(obj) {
@@ -662,7 +672,7 @@ class RpcClient {
     if (!mux) throw new TypeError('RpcClient: mux required')
     this.mux = mux
     this.token = opts.token || ''
-    this.caps = Array.isArray(opts.caps) && opts.caps.length ? opts.caps.slice() : ['sha256', 'range']
+    this.caps = Array.isArray(opts.caps) && opts.caps.length ? opts.caps.slice() : ['sha256', 'range', CHUNK_CAP]
     this.seq = 0
     this.node = null
     this.scope = ''
@@ -742,6 +752,114 @@ class RpcClient {
       throw new SdkError(ERR.PROTOCOL, `blob.open: negative n ${header.n}`)
     }
     return { header, body: new BlobBodyReader(reader, stream, header.n) }
+  }
+
+  hasCap(name) {
+    return !!(this.node && Array.isArray(this.node.caps) && this.node.caps.includes(name))
+  }
+
+  /**
+   * x.chunk.manifest 单页：{fileSha, after?, limit?} -> {fileSha,size,chunkSize,chunkCount,chunks,next}。
+   * chunk 元素归一化为 {i, off, n, sha}（wire 字段名 i/off/n/sha）。
+   */
+  async chunkManifest(fileSha, opts = {}) {
+    if (!isHash(fileSha)) throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: invalid fileSha')
+    const after = opts.after === undefined ? 0 : Number(opts.after)
+    const limit = opts.limit === undefined ? 0 : Number(opts.limit)
+    if (!isSafeNat(after) || !isSafeNat(limit)) {
+      throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: after/limit must be non-negative integers')
+    }
+    const p = { fileSha }
+    if (after) p.after = after
+    if (limit) p.limit = limit
+    const { result, stream } = await this._call('x.chunk.manifest', p)
+    stream.end()
+    if (result.fileSha !== fileSha) throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: response fileSha mismatch')
+    if (!isSafeNat(result.size) || !isSafeNat(result.chunkSize) || result.chunkSize === 0 || !isSafeNat(result.chunkCount) || !isSafeNat(result.next)) {
+      throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: bad metadata')
+    }
+    if (!Array.isArray(result.chunks)) throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: missing chunks')
+    const chunks = result.chunks.map((raw, k) => {
+      if (!raw || typeof raw !== 'object' || !isSafeNat(raw.i) || !isSafeNat(raw.off) || !isSafeNat(raw.n) || raw.n === 0 || !isHash(raw.sha)) {
+        throw new SdkError(ERR.PROTOCOL, `x.chunk.manifest: bad chunk at page offset ${k}`)
+      }
+      if (raw.i !== after + k) throw new SdkError(ERR.PROTOCOL, `x.chunk.manifest: chunk index ${raw.i} out of sequence (want ${after + k})`)
+      if (raw.off + raw.n > result.size) throw new SdkError(ERR.PROTOCOL, `x.chunk.manifest: chunk ${raw.i} exceeds file size`)
+      return { i: raw.i, off: raw.off, n: raw.n, sha: raw.sha }
+    })
+    if (result.next > result.chunkCount) throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: next exceeds chunkCount')
+    if (chunks.length > 0 && result.next !== after + chunks.length) {
+      throw new SdkError(ERR.PROTOCOL, `x.chunk.manifest: next ${result.next} does not advance by ${chunks.length}`)
+    }
+    return {
+      fileSha: result.fileSha,
+      size: result.size,
+      chunkSize: result.chunkSize,
+      chunkCount: result.chunkCount,
+      chunks,
+      next: result.next,
+    }
+  }
+
+  /** 拉取完整 manifest（自动分页 + 校验元数据一致、索引连续、总大小一致）。 */
+  async fetchChunkManifest(fileSha) {
+    let page = await this.chunkManifest(fileSha, { after: 0 })
+    const meta = {
+      fileSha: page.fileSha,
+      size: page.size,
+      chunkSize: page.chunkSize,
+      chunkCount: page.chunkCount,
+    }
+    if (meta.chunkCount === 0 && meta.size !== 0) {
+      throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: empty manifest with non-zero size')
+    }
+    const chunks = []
+    let after = 0
+    for (;;) {
+      if (
+        page.fileSha !== meta.fileSha ||
+        page.size !== meta.size ||
+        page.chunkSize !== meta.chunkSize ||
+        page.chunkCount !== meta.chunkCount
+      ) {
+        throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: page metadata changed during pagination')
+      }
+      chunks.push(...page.chunks)
+      if (chunks.length > meta.chunkCount) throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: too many chunks')
+      if (page.next === meta.chunkCount) break
+      if (page.next <= after) throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: pagination did not advance')
+      after = page.next
+      page = await this.chunkManifest(fileSha, { after })
+    }
+    if (chunks.length !== meta.chunkCount) throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: chunk count mismatch')
+    let off = 0
+    for (let i = 0; i < chunks.length; i += 1) {
+      const ch = chunks[i]
+      if (ch.i !== i || ch.off !== off || ch.n <= 0 || ch.n > meta.chunkSize) {
+        throw new SdkError(ERR.PROTOCOL, `x.chunk.manifest: chunk ${i} layout mismatch`)
+      }
+      off += ch.n
+    }
+    if (off !== meta.size) throw new SdkError(ERR.PROTOCOL, 'x.chunk.manifest: chunks do not cover file size')
+    return { ...meta, chunks }
+  }
+
+  /** x.chunk.open：{fileSha, idx} -> {header:{fileSha,idx,sha,size}, body}；调用方按 manifest.chunks[idx].sha / n 校验。 */
+  async openChunk(fileSha, idx) {
+    if (!isHash(fileSha)) throw new SdkError(ERR.PROTOCOL, 'x.chunk.open: invalid fileSha')
+    if (!isSafeNat(idx)) throw new SdkError(ERR.PROTOCOL, 'x.chunk.open: invalid chunk index')
+    const { result, reader, stream } = await this._call('x.chunk.open', { fileSha, idx })
+    const header = {
+      fileSha: result.fileSha,
+      idx: result.idx,
+      sha: result.sha,
+      size: result.size,
+    }
+    if (header.fileSha !== fileSha || header.idx !== idx || !isHash(header.sha) || !isSafeNat(header.size)) {
+      stream.end()
+      throw new SdkError(ERR.PROTOCOL, 'x.chunk.open: bad response header')
+    }
+    return { header, body: new BlobBodyReader(reader, stream, header.size) }
   }
 
   async ping() {
@@ -1344,7 +1462,7 @@ function findEntry(snapshot, path) {
  * opts: {
  *   onProgress?,            // ({phase:'connect'|'hello'|'share'|'download'|'done'|'closed', ...})
  *   token? / invite.token   // 来自 invite 的 t=
- *   caps?,                  // hello caps，默认 ['sha256','range']
+ *   caps?,                  // hello caps，默认 ['sha256','range','chunk.v1']
  *   iceServers?,            // 覆盖默认 STUN 列表
  *   env?,                   // 注入 saveStream 环境（测试用）
  *   WebSocket?, RTCPeerConnection?,   // 注入实现（测试用）
@@ -1473,6 +1591,93 @@ async function connect(uri, opts = {}) {
   return client
 }
 
+/**
+ * ChunkBodyReader：按 manifest 顺序逐块调用 x.chunk.open 的只读流。
+ * 每块校验 header.sha/header.size 对齐 manifest，读完校验整块 sha256；任一块失败立即报错。
+ * read() 返回 Uint8Array 片段，null 表示读完；close() 关闭当前流（幂等）。
+ */
+class ChunkBodyReader {
+  constructor(rpc, manifest) {
+    this.rpc = rpc
+    this.manifest = manifest
+    this.idx = 0
+    this.cur = null
+    this.curBody = null
+    this.curHash = null
+    this.curDone = 0
+    this.closed = false
+    this.done = false
+  }
+
+  async _openChunk(i) {
+    const ch = this.manifest.chunks[i]
+    const { header, body } = await this.rpc.openChunk(this.manifest.fileSha, i)
+    if (header.sha !== ch.sha || header.size !== ch.n) {
+      try {
+        body.close()
+      } catch {}
+      throw new SdkError(ERR.PROTOCOL, `chunk ${i}: header sha/size mismatch`)
+    }
+    this.cur = ch
+    this.curBody = body
+    this.curHash = new Sha256()
+    this.curDone = 0
+  }
+
+  async read() {
+    if (this.closed) throw new SdkError(ERR.CLOSED, 'chunk reader is closed')
+    for (;;) {
+      if (this.done || this.idx >= this.manifest.chunks.length) {
+        this.done = true
+        return null
+      }
+      if (!this.curBody) await this._openChunk(this.idx)
+      let piece
+      try {
+        piece = await this.curBody.read()
+      } catch (err) {
+        this.close()
+        throw err
+      }
+      if (piece !== null) {
+        this.curHash.update(piece)
+        this.curDone += piece.length
+        return piece
+      }
+      const ch = this.cur
+      const got = this.curHash.digestHex()
+      try {
+        this.curBody.close()
+      } catch {}
+      this.cur = null
+      this.curBody = null
+      this.curHash = null
+      this.curDone = 0
+      if (got !== ch.sha) {
+        this.close()
+        throw new SdkError(ERR.SHA_MISMATCH, `chunk ${this.idx} sha256 mismatch: got ${got}, want ${ch.sha}`)
+      }
+      this.idx += 1
+      if (this.idx >= this.manifest.chunks.length) {
+        this.done = true
+        return null
+      }
+    }
+  }
+
+  close() {
+    if (this.closed) return
+    this.closed = true
+    const body = this.curBody
+    this.curBody = null
+    if (body) {
+      try {
+        body.close()
+      } catch {}
+    }
+  }
+}
+
 class Client {
   constructor({ invite, rpc, mux, conn, signaling, opts, emit, peerId }) {
     this.invite = invite
@@ -1498,6 +1703,14 @@ class Client {
 
   get closed() {
     return this._closed
+  }
+
+  hasCap(name) {
+    return this.rpc.hasCap(name)
+  }
+
+  get supportsChunks() {
+    return this.hasCap(CHUNK_CAP)
   }
 
   _ensureOpen() {
@@ -1533,12 +1746,37 @@ class Client {
     return findEntry(this._snapshot, path)
   }
 
-  /** open(path, {off}) -> Promise<ReadableStream<Uint8Array>>（blob.open 原始字节流） */
+  /**
+   * 取文件内容 reader：节点广告 chunk.v1 且 off=0 时走 x.chunk.manifest + x.chunk.open
+   * （逐块校验 sha256）；否则回退 blob.open（off 范围请求始终走 blob.open）。
+   * 若节点声称支持但 x.chunk.manifest 返回 UNSUPPORTED，也回退 blob.open。
+   */
+  async _openBody(e, opts = {}) {
+    const off = Number(opts.off) || 0
+    if (off === 0 && this.supportsChunks) {
+      let manifest = null
+      try {
+        manifest = await this.rpc.fetchChunkManifest(e.sha)
+      } catch (err) {
+        if (!err || err.code !== ERR.UNSUPPORTED) throw err
+      }
+      if (manifest) {
+        if (manifest.size !== e.size) {
+          throw new SdkError(ERR.PROTOCOL, `manifest size ${manifest.size} != entry size ${e.size}`)
+        }
+        return { body: new ChunkBodyReader(this.rpc, manifest), mode: 'chunk', manifest }
+      }
+    }
+    const { body } = await this.rpc.blobOpen(e.sha, { off, n: 0 })
+    return { body, mode: 'blob', manifest: null }
+  }
+
+  /** open(path, {off}) -> Promise<ReadableStream<Uint8Array>>（chunk.v1 分块读取；回退 blob.open） */
   async open(path, opts = {}) {
     const off = Number(opts.off) || 0
     const e = await this._resolve(path)
     if (off < 0 || off > e.size) throw new SdkError(ERR.RANGE, `open: off ${off} out of range (size ${e.size})`)
-    const { body } = await this.rpc.blobOpen(e.sha, { off, n: 0 })
+    const { body } = await this._openBody(e, { off })
     let finished = false
     const finish = () => {
       if (finished) return
@@ -1584,8 +1822,11 @@ class Client {
       }
       this._emit(q)
     }
-    const { body } = await this.rpc.blobOpen(e.sha, { off: 0, n: 0 })
-    onP({ phase: 'download', ...meta, done: 0, total: e.size })
+    const { body, mode, manifest } = await this._openBody(e, { off: 0 })
+    const via = mode === 'chunk'
+      ? { mode, chunkCount: manifest.chunkCount, chunkSize: manifest.chunkSize }
+      : { mode }
+    onP({ phase: 'download', ...meta, ...via, done: 0, total: e.size })
     try {
       const res = await saveStream({
         body,
@@ -1593,9 +1834,9 @@ class Client {
         size: e.size,
         name: fileName,
         env: this._opts.env,
-        onProgress: (q) => onP({ ...meta, ...q }),
+        onProgress: (q) => onP({ ...meta, ...via, ...q }),
       })
-      onP({ phase: 'done', ...meta, done: res.bytes, total: e.size, shaOk: true })
+      onP({ phase: 'done', ...meta, ...via, done: res.bytes, total: e.size, shaOk: true })
       return { bytes: res.bytes, shaOk: true }
     } finally {
       try {

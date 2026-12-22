@@ -9,9 +9,10 @@
 1. 粘贴 `p2pdrive://<nodeID>?s=<signal>&t=<token>` 邀请链接；
 2. 浏览器连接 `s=` 信令，与节点建立 DataChannel；
 3. `hello` 用 token 鉴权，按 token scope 拉取 `share.get` 清单；
-4. 点击条目下载：`blob.open` 原始字节流 → 浏览器流式写盘（File System Access；不支持时 Blob 回退）→ 整文件 sha256 校验通过后才提交/下载；
+4. 点击条目下载：节点声明 `chunk.v1` 时先 `x.chunk.manifest` 取完整分块清单，再逐块 `x.chunk.open` 读取并校验每块 sha256，交给浏览器流式写盘（File System Access；不支持时 Blob 回退），最后整文件 sha256 校验通过后才提交/下载；旧节点或 `x.chunk.manifest` 返回 `UNSUPPORTED` 时自动回退 `blob.open` 原始字节流（`off > 0` 范围读取也走 `blob.open`）；
 5. 条目行直接显示完整 `sha256`，点击 sha 文字即可复制完整值（不再单独提供“复制 sha”按钮）；
-6. 图片 / 视频 / 文本条目额外显示“预览”：通过同一 `blob.open` 流读取到浏览器内存，图片/视频完整校验 sha256 后用 `Blob URL` 在弹层直接显示，文本在 `<pre>` 中显示（超过 2 MiB 时只显示前 2 MiB 并提示未校验整文件）；图片预览上限 128 MiB、视频 1 GiB，超过会提示下载后查看。
+6. 图片 / 视频 / 文本条目额外显示“预览”：通过同一 SDK `open` 流读取到浏览器内存（支持 `chunk.v1` 时同样走分块读取并逐块校验），图片/视频完整校验 sha256 后用 `Blob URL` 在弹层直接显示，文本在 `<pre>` 中显示（超过 2 MiB 时只显示前 2 MiB 并提示未校验整文件）；图片预览上限 128 MiB、视频 1 GiB，超过会提示下载后查看；
+7. 节点信息条展示 `chunk.v1` 能力标记，传输记录显示分块数量（`分块 N 块 · …`）。
 
 文件内容只在浏览器与本地节点之间 P2P 传输，不经过 GitHub Pages；页面本身是单个静态 `index.html`，内联 `web/sdk`，无外部脚本/样式/图片依赖。
 

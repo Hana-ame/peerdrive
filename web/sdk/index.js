@@ -5,11 +5,12 @@ import { parseInvite } from './invite.js'
 import { buildSignalUrl, Signaling } from './signal.js'
 import { establish, ctlHandshake, randomId } from './rtc.js'
 import { Mux } from './mux.js'
-import { RpcClient } from './rpc.js'
+import { RpcClient, CHUNK_CAP } from './rpc.js'
 import { SdkError, ERR } from './errors.js'
+import { Sha256 } from './sha256.js'
 import { saveStream } from './save.js'
 
-export { parseInvite, SdkError, buildSignalUrl, Mux, RpcClient }
+export { parseInvite, SdkError, buildSignalUrl, Mux, RpcClient, CHUNK_CAP }
 export { ctlHandshake, CTL_LABEL, CTL_INIT } from './rtc.js'
 export { Sha256, sha256Hex } from './sha256.js'
 export { saveStream } from './save.js'
@@ -39,7 +40,7 @@ export function findEntry(snapshot, path) {
  * opts: {
  *   onProgress?,            // ({phase:'connect'|'hello'|'share'|'download'|'done'|'closed', ...})
  *   token? / invite.token   // 来自 invite 的 t=
- *   caps?,                  // hello caps，默认 ['sha256','range']
+ *   caps?,                  // hello caps，默认 ['sha256','range','chunk.v1']
  *   iceServers?,            // 覆盖默认 STUN 列表
  *   env?,                   // 注入 saveStream 环境（测试用）
  *   WebSocket?, RTCPeerConnection?,   // 注入实现（测试用）
@@ -168,6 +169,93 @@ export async function connect(uri, opts = {}) {
   return client
 }
 
+/**
+ * ChunkBodyReader：按 manifest 顺序逐块调用 x.chunk.open 的只读流。
+ * 每块校验 header.sha/header.size 对齐 manifest，读完校验整块 sha256；任一块失败立即报错。
+ * read() 返回 Uint8Array 片段，null 表示读完；close() 关闭当前流（幂等）。
+ */
+export class ChunkBodyReader {
+  constructor(rpc, manifest) {
+    this.rpc = rpc
+    this.manifest = manifest
+    this.idx = 0
+    this.cur = null
+    this.curBody = null
+    this.curHash = null
+    this.curDone = 0
+    this.closed = false
+    this.done = false
+  }
+
+  async _openChunk(i) {
+    const ch = this.manifest.chunks[i]
+    const { header, body } = await this.rpc.openChunk(this.manifest.fileSha, i)
+    if (header.sha !== ch.sha || header.size !== ch.n) {
+      try {
+        body.close()
+      } catch {}
+      throw new SdkError(ERR.PROTOCOL, `chunk ${i}: header sha/size mismatch`)
+    }
+    this.cur = ch
+    this.curBody = body
+    this.curHash = new Sha256()
+    this.curDone = 0
+  }
+
+  async read() {
+    if (this.closed) throw new SdkError(ERR.CLOSED, 'chunk reader is closed')
+    for (;;) {
+      if (this.done || this.idx >= this.manifest.chunks.length) {
+        this.done = true
+        return null
+      }
+      if (!this.curBody) await this._openChunk(this.idx)
+      let piece
+      try {
+        piece = await this.curBody.read()
+      } catch (err) {
+        this.close()
+        throw err
+      }
+      if (piece !== null) {
+        this.curHash.update(piece)
+        this.curDone += piece.length
+        return piece
+      }
+      const ch = this.cur
+      const got = this.curHash.digestHex()
+      try {
+        this.curBody.close()
+      } catch {}
+      this.cur = null
+      this.curBody = null
+      this.curHash = null
+      this.curDone = 0
+      if (got !== ch.sha) {
+        this.close()
+        throw new SdkError(ERR.SHA_MISMATCH, `chunk ${this.idx} sha256 mismatch: got ${got}, want ${ch.sha}`)
+      }
+      this.idx += 1
+      if (this.idx >= this.manifest.chunks.length) {
+        this.done = true
+        return null
+      }
+    }
+  }
+
+  close() {
+    if (this.closed) return
+    this.closed = true
+    const body = this.curBody
+    this.curBody = null
+    if (body) {
+      try {
+        body.close()
+      } catch {}
+    }
+  }
+}
+
 class Client {
   constructor({ invite, rpc, mux, conn, signaling, opts, emit, peerId }) {
     this.invite = invite
@@ -193,6 +281,14 @@ class Client {
 
   get closed() {
     return this._closed
+  }
+
+  hasCap(name) {
+    return this.rpc.hasCap(name)
+  }
+
+  get supportsChunks() {
+    return this.hasCap(CHUNK_CAP)
   }
 
   _ensureOpen() {
@@ -228,12 +324,37 @@ class Client {
     return findEntry(this._snapshot, path)
   }
 
-  /** open(path, {off}) -> Promise<ReadableStream<Uint8Array>>（blob.open 原始字节流） */
+  /**
+   * 取文件内容 reader：节点广告 chunk.v1 且 off=0 时走 x.chunk.manifest + x.chunk.open
+   * （逐块校验 sha256）；否则回退 blob.open（off 范围请求始终走 blob.open）。
+   * 若节点声称支持但 x.chunk.manifest 返回 UNSUPPORTED，也回退 blob.open。
+   */
+  async _openBody(e, opts = {}) {
+    const off = Number(opts.off) || 0
+    if (off === 0 && this.supportsChunks) {
+      let manifest = null
+      try {
+        manifest = await this.rpc.fetchChunkManifest(e.sha)
+      } catch (err) {
+        if (!err || err.code !== ERR.UNSUPPORTED) throw err
+      }
+      if (manifest) {
+        if (manifest.size !== e.size) {
+          throw new SdkError(ERR.PROTOCOL, `manifest size ${manifest.size} != entry size ${e.size}`)
+        }
+        return { body: new ChunkBodyReader(this.rpc, manifest), mode: 'chunk', manifest }
+      }
+    }
+    const { body } = await this.rpc.blobOpen(e.sha, { off, n: 0 })
+    return { body, mode: 'blob', manifest: null }
+  }
+
+  /** open(path, {off}) -> Promise<ReadableStream<Uint8Array>>（chunk.v1 分块读取；回退 blob.open） */
   async open(path, opts = {}) {
     const off = Number(opts.off) || 0
     const e = await this._resolve(path)
     if (off < 0 || off > e.size) throw new SdkError(ERR.RANGE, `open: off ${off} out of range (size ${e.size})`)
-    const { body } = await this.rpc.blobOpen(e.sha, { off, n: 0 })
+    const { body } = await this._openBody(e, { off })
     let finished = false
     const finish = () => {
       if (finished) return
@@ -279,8 +400,11 @@ class Client {
       }
       this._emit(q)
     }
-    const { body } = await this.rpc.blobOpen(e.sha, { off: 0, n: 0 })
-    onP({ phase: 'download', ...meta, done: 0, total: e.size })
+    const { body, mode, manifest } = await this._openBody(e, { off: 0 })
+    const via = mode === 'chunk'
+      ? { mode, chunkCount: manifest.chunkCount, chunkSize: manifest.chunkSize }
+      : { mode }
+    onP({ phase: 'download', ...meta, ...via, done: 0, total: e.size })
     try {
       const res = await saveStream({
         body,
@@ -288,9 +412,9 @@ class Client {
         size: e.size,
         name: fileName,
         env: this._opts.env,
-        onProgress: (q) => onP({ ...meta, ...q }),
+        onProgress: (q) => onP({ ...meta, ...via, ...q }),
       })
-      onP({ phase: 'done', ...meta, done: res.bytes, total: e.size, shaOk: true })
+      onP({ phase: 'done', ...meta, ...via, done: res.bytes, total: e.size, shaOk: true })
       return { bytes: res.bytes, shaOk: true }
     } finally {
       try {

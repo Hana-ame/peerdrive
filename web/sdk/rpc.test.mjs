@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { Mux } from './mux.js'
-import { RpcClient, ByteReader, BlobBodyReader, encodeMsg, PROTOCOL_VERSION, MAX_MSG } from './rpc.js'
+import { RpcClient, ByteReader, BlobBodyReader, encodeMsg, PROTOCOL_VERSION, MAX_MSG, CHUNK_CAP } from './rpc.js'
 
 const NODE = '0123456789abcdef0123456789abcdef'
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -120,7 +120,7 @@ describe('rpc/RpcClient 4 方法', () => {
     assert.equal(req.v, PROTOCOL_VERSION)
     assert.equal(req.m, 'hello')
     assert.equal(typeof req.id, 'number')
-    assert.deepEqual(req.p, { v: 1, caps: ['sha256', 'range'], token: 'tok-1' })
+    assert.deepEqual(req.p, { v: 1, caps: ['sha256', 'range', 'chunk.v1'], token: 'tok-1' })
   })
 
   it('hello 无 token 时不带 token 字段；响应分多块到达也能拼出 JSON', async () => {
@@ -134,7 +134,7 @@ describe('rpc/RpcClient 4 方法', () => {
     await client.hello()
     assert.equal(client.scope, 'all')
     assert.equal(h.requests[0].p.token, undefined)
-    assert.deepEqual(h.requests[0].p.caps, ['sha256', 'range'])
+    assert.deepEqual(h.requests[0].p.caps, ['sha256', 'range', 'chunk.v1'])
   })
 
   it('错误信封 {ok:false,code,msg} → SdkError{code,method}', async () => {
@@ -231,5 +231,84 @@ describe('rpc/RpcClient 4 方法', () => {
     body.close()
     body.close()
     assert.equal(ended, 1)
+  })
+})
+
+describe('rpc/x.chunk.*（chunk.v1 additive 扩展）', () => {
+  const FILE = 'a'.repeat(64)
+  const A = new TextEncoder().encode('abcd')
+  const B = new TextEncoder().encode('xyz')
+  const CH = [
+    { i: 0, off: 0, n: 4, sha: shaOf(A) },
+    { i: 1, off: 4, n: 3, sha: shaOf(B) },
+  ]
+
+  it('chunkManifest：请求 {fileSha,after?,limit?}，归一化 chunks；hasCap 读 hello.node.caps', async () => {
+    const h = harness(async (req, st) => {
+      assert.equal(req.m, 'x.chunk.manifest')
+      assert.deepEqual(req.p, { fileSha: FILE, after: 1, limit: 2 })
+      await st.write(encodeMsg({ ok: true, fileSha: FILE, size: 7, chunkSize: 4, chunkCount: 2, chunks: [CH[1]], next: 2 }))
+    })
+    const client = new RpcClient(h.clientMux, {})
+    client.node = { nodeId: NODE, proto: 'classic', caps: ['sha256', 'range', CHUNK_CAP] }
+    assert.equal(client.hasCap(CHUNK_CAP), true)
+    assert.equal(client.hasCap('nope'), false)
+    const page = await client.chunkManifest(FILE, { after: 1, limit: 2 })
+    assert.deepEqual(page, { fileSha: FILE, size: 7, chunkSize: 4, chunkCount: 2, chunks: [CH[1]], next: 2 })
+  })
+
+  it('fetchChunkManifest：按 next 自动分页并校验元数据/连续索引/总大小', async () => {
+    const h = harness(async (req, st) => {
+      const after = req.p.after || 0
+      const chunks = after === 0 ? [CH[0]] : [CH[1]]
+      await st.write(encodeMsg({ ok: true, fileSha: FILE, size: 7, chunkSize: 4, chunkCount: 2, chunks, next: after + chunks.length }))
+    })
+    const client = new RpcClient(h.clientMux, {})
+    const m = await client.fetchChunkManifest(FILE)
+    assert.deepEqual(m, { fileSha: FILE, size: 7, chunkSize: 4, chunkCount: 2, chunks: CH })
+    assert.deepEqual(h.requests.map((r) => r.p), [{ fileSha: FILE }, { fileSha: FILE, after: 1 }])
+  })
+
+  it('fetchChunkManifest：分页不前进 / 元数据变化 / 空文件大小非 0 → ERR_PROTOCOL', async () => {
+    const h = harness(async (req, st) => {
+      await st.write(encodeMsg({ ok: true, fileSha: FILE, size: 7, chunkSize: 4, chunkCount: 2, chunks: [], next: 0 }))
+    })
+    const client = new RpcClient(h.clientMux, {})
+    await assert.rejects(() => client.fetchChunkManifest(FILE), (e) => e.code === 'ERR_PROTOCOL')
+    const h2 = harness(async (req, st) => {
+      await st.write(encodeMsg({ ok: true, fileSha: FILE, size: 1, chunkSize: 4, chunkCount: 0, chunks: [], next: 0 }))
+    })
+    await assert.rejects(() => new RpcClient(h2.clientMux, {}).fetchChunkManifest(FILE), (e) => e.code === 'ERR_PROTOCOL')
+  })
+
+  it('openChunk：header + 原始字节流，校验 idx/sha/size；错误信封走 NOT_FOUND', async () => {
+    const h = harness(async (req, st) => {
+      assert.equal(req.m, 'x.chunk.open')
+      assert.deepEqual(req.p, { fileSha: FILE, idx: 1 })
+      await st.write(encodeMsg({ ok: true, fileSha: FILE, idx: 1, sha: CH[1].sha, size: 3 }))
+      await st.write(B.subarray(0, 2))
+      await st.write(B.subarray(2))
+    })
+    const client = new RpcClient(h.clientMux, {})
+    const { header, body } = await client.openChunk(FILE, 1)
+    assert.deepEqual(header, { fileSha: FILE, idx: 1, sha: CH[1].sha, size: 3 })
+    const parts = []
+    for (;;) {
+      const p = await body.read()
+      if (p === null) break
+      parts.push(p)
+    }
+    assert.equal(new TextDecoder().decode(Buffer.concat(parts.map((x) => Buffer.from(x)))), 'xyz')
+    body.close()
+
+    const h2 = harness(async (req, st) => {
+      await st.write(encodeMsg({ ok: false, code: 'NOT_FOUND', msg: 'chunk: not found' }))
+    })
+    await assert.rejects(() => new RpcClient(h2.clientMux, {}).openChunk(FILE, 9), (e) => e.code === 'NOT_FOUND')
+
+    const h3 = harness(async (req, st) => {
+      await st.write(encodeMsg({ ok: true, fileSha: FILE, idx: 0, sha: CH[0].sha, size: -1 }))
+    })
+    await assert.rejects(() => new RpcClient(h3.clientMux, {}).openChunk(FILE, 0), (e) => e.code === 'ERR_PROTOCOL')
   })
 })
