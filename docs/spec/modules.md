@@ -835,7 +835,7 @@ api/
 | POST | `/api/transfers` | `{uri, path, out}` | `{id}` |
 | DELETE | `/api/transfers/{id}` | — | 204 |
 | GET | `/api/events` | — | `text/event-stream`：`data: {"type":"transfer.progress","job":{...}}\n\n` |
-| GET | `/` | — | 管理台静态页面（`ConsoleFS` 内嵌资源或测试用 `ConsoleDir` 非空时；源码见 [`web/console/index.html`](../../web/console/index.html)；支持 gzip 响应压缩） |
+| GET | `/` | — | 管理台静态页面（`ConsoleFS` 内嵌资源或测试用 `ConsoleDir` 非空时；源码见 [`web/console/index.html`](../../web/console/index.html)） |
 | GET | `/__web/session` | — | `{protected, authenticated}` |
 | POST | `/__web/login` | `{token}` | 校验 admin token 并下发 `pd_admin` cookie（支持 `/#token=` fragment 登录） |
 | POST | `/__web/logout` | — | 清除 `pd_admin` cookie |

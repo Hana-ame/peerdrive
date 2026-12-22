@@ -83,7 +83,7 @@ func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
-	withConsoleGzip(http.FileServer(http.FS(console))).ServeHTTP(w, r)
+	http.FileServer(http.FS(console)).ServeHTTP(w, r)
 }
 
 func (s *Server) handleWebLogin(w http.ResponseWriter, r *http.Request) {

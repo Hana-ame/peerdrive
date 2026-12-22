@@ -143,14 +143,13 @@ p2pdrive serve --storage ./node \
 
 “鉴权 = 是”表示设置了 `--admin-token` 时需要 `Authorization: Bearer <token>`、`?token=` 或 `pd_admin` cookie；未设置 token 时仅允许回环地址访问。
 
-## 内嵌与压缩
+## 内嵌
 
 管理台静态文件通过 Go `//go:embed` 内嵌进 `p2pdrive` 二进制，由 [web/console/embed.go](../web/console/embed.go) 导出 `console.FS`，在 [cmd/p2pdrive/serve.go](../cmd/p2pdrive/serve.go) 中通过 `api.Deps.ConsoleFS` 注入。`serve` 不再从工作目录或可执行文件旁查找 `web/console`：
 
 - 内嵌文件：[web/console/index.html](../web/console/index.html)、[web/console/console.css](../web/console/console.css)、[web/console/console.js](../web/console/console.js)；
 - 修改这三个文件后需要重新 `go build` 才会进入二进制；
-- 响应带 `Vary: Accept-Encoding`；当请求支持 gzip 且不是 `HEAD` / `Range` 请求时，`api/web_gzip.go` 对 HTML/CSS/JS 响应做 gzip 压缩并返回 `Content-Encoding: gzip`；
-- `HEAD` 和单段 `Range` 请求保持未压缩原文件，断点续传偏移不变；
+- 响应不做 gzip 压缩，直接提供内嵌文件原始字节；
 - `api.Deps.ConsoleDir` 仍保留为测试/本地定制的磁盘回退（`ConsoleFS` 优先），CLI 不使用；
 - 若未注入 `ConsoleFS` 且未设置 `ConsoleDir`，`/` 返回 404 和 `management web not available: console assets not embedded`。
 

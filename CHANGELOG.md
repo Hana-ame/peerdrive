@@ -4,10 +4,9 @@
 
 ### Added
 
-- **管理台静态资源内嵌与 gzip 压缩**：
+- **管理台静态资源内嵌**：
   - `web/console/embed.go` 通过 `//go:embed` 将 `index.html` / `console.css` / `console.js` 打进二进制；`cmd/p2pdrive/serve.go` 通过 `api.Deps.ConsoleFS` 注入，运行时不再查找磁盘上的 `web/console`（`ConsoleDir` 保留为测试/本地回退）。
-  - `api/web_gzip.go`：对管理台静态 GET 响应按 `Accept-Encoding: gzip` 压缩，返回 `Content-Encoding: gzip` + `Vary: Accept-Encoding`；`HEAD` 和 `Range` 请求保持原始未压缩字节。
-  - 测试：`api/web_test.go` 新增 `TestWebConsoleFSAndGzip`，`web/console/embed_test.go` 校验内嵌资源完整。
+  - 测试：`api/web_test.go` 新增 `TestWebConsoleFS`，`web/console/embed_test.go` 校验内嵌资源完整。
 - **本地管理台浏览器下载（branch `1214-console-download`）**：
   - `api`：`Store` 端口增加 `Open(sha, off, n)`；新增 `GET/HEAD /api/collections/{name}/download?path=<entry-path>`，按合集条目从 `Store.Open` 流式输出（CAS / 外部 ref / chunked manifest 透明兼容），强制 `Content-Disposition: attachment` + `application/octet-stream`，带 `Content-Length`、`Accept-Ranges: bytes`，支持单段 `Range` 返回 206；只读，不删除节点存储/引用源文件。
   - `web/console`：合集列表每条目增加「下载」按钮，走浏览器原生下载；合集表增加「操作」列；传输任务列表中已完成任务增加「下载」按钮。

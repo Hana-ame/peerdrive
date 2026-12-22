@@ -53,7 +53,7 @@ p2pdrive serve [flags]
 
 补充：
 
-- API 与管理台共用同一个监听地址，默认在 `http://127.0.0.1:7460`：`/api/*` 是本地 API，`/` 是[管理台](web-console.md)。管理台静态资源已通过 `go:embed` 内嵌进二进制（[`web/console`](../web/console/index.html)），无需依赖工作目录下的文件；旧的 `/console/` 会重定向到 `/`。支持 gzip 响应压缩（`HEAD`/`Range` 保持未压缩）。
+- API 与管理台共用同一个监听地址，默认在 `http://127.0.0.1:7460`：`/api/*` 是本地 API，`/` 是[管理台](web-console.md)。管理台静态资源已通过 `go:embed` 内嵌进二进制（[`web/console`](../web/console/index.html)），无需依赖工作目录下的文件；旧的 `/console/` 会重定向到 `/`。
 - 设置 `--admin-token` 后，浏览器第一次打开 `/` 会显示 admin token 登录框；登录成功后服务端下发 HttpOnly 的 `pd_admin` cookie，页面和 `/api/events` SSE 都靠 cookie 鉴权，token 不需要放进 URL。
 - 也可以直接打开 `http://127.0.0.1:7460/#token=<admin-token>` 自动登录：token 放在 URL fragment 里，不会随请求发送到服务端；页面读取后立刻从地址栏移除。旧写法 `?token=<admin-token>` 仍兼容，但会出现在请求行/访问日志里，优先用 `#token=`。详见[管理台登录与鉴权](web-console.md)。
 - 监听非回环地址（如 `0.0.0.0:7460`）时必须设置 `--admin-token`，否则 `serve` 直接拒绝启动；未设置 token 时管理台和 API 都只允许回环访问。
