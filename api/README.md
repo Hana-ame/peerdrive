@@ -1,6 +1,9 @@
-# api — 本地管理面（HTTP JSON + SSE + console 托管）
+# api — 本地管理面（HTTP JSON + SSE + 管理台托管）
+
+> 相关文档：[README](../README.md) · [管理台文档](../docs/web-console.md) · [CLI 用法与参数教程](../docs/cli.md) · [serve 接线](../cmd/p2pdrive/serve.go) · [管理台源码](../web/console/index.html)
 
 职责：本机唯一管理面；`/api/*` + `/` 管理台静态（`ConsoleDir` 非空时）；不做 WS admin，不提供下载/预览路由（未提供 → D5 的 attachment 条目对 api 不适用）。
+实现见 [`api/web.go`](web.go)、[`api/static.go`](static.go)、[`api/routes.go`](routes.go)、[`api/server.go`](server.go)。
 依赖：只 import `core` + 标准库。与 identity/blob/library/transfer/net+rpc 的耦合全部走 `Deps` 里的消费方端口
 （其它模块合流前 api 必须能单独过 CI；合流后由 cmd 侧 adapter 对接）。
 
@@ -17,9 +20,9 @@
 - `GET /api/node` · `POST /api/ingest`（raw body + `?collection=&path=`；或 `Content-Type: application/json` 的 `{localPath,collection?,path?}`）
 - `GET /api/collections` · `GET/PUT/DELETE /api/collections/{name}` · `POST /api/share/token`
 - `GET/POST /api/transfers` · `DELETE /api/transfers/{id}` · `GET /api/events`（SSE，`data: {...}\n\n` + 25s `: ping`）
-- `GET /`（`ConsoleDir` 非空时；管理台静态页面，无需先带 token）
-- `GET /__web/session` · `POST /__web/login` `{token}` · `POST /__web/logout`（管理台登录/会话 cookie）
-- `GET /console/`（旧路径，保留兼容；经过鉴权后 301 重定向到 `/`）
+- `GET /`（`ConsoleDir` 非空时；管理台静态页面，无需先带 token；界面源码见 [`web/console/index.html`](../web/console/index.html)）
+- `GET /__web/session` · `POST /__web/login` `{token}` · `POST /__web/logout`（管理台登录/会话 cookie，实现见 [`api/web.go`](web.go)）
+- `GET /console/`（旧路径，保留兼容；经过鉴权后 301 重定向到 `/`，实现见 [`api/static.go`](static.go)）
 - 错误：`{"error":{"code","msg"}}`；BAD_REQUEST→400 UNAUTHORIZED→401 NOT_FOUND→404 RANGE→416 UNSUPPORTED→422 INTERNAL→500
 
 ## 接线（cmd/p2pdrive/serve.go）
@@ -37,5 +40,5 @@ api.New(api.Deps{Key: key, Gate: gate, Store: store, Lib: libAdapter{lib}, Trans
   后台 `Transfer.Wait` 后调 `Release` 恰好一次；路由失败时 `Release` 也恰好一次
 
 ## 测试
-`go test ./api/`（只在 CI 跑）：ingest→collections→token 流程、JSON ingest、鉴权（401/403/200/cookie）、
-SSE 收一条进度、transfers 全流程 + Release 一次、非回环无 token 拒启、优雅关、管理台根路径静态托管 + 登录/cookie 流程。
+`go test ./api/`（只在 CI 跑；测试见 [`api/api_test.go`](api_test.go)、[`api/web_test.go`](web_test.go)）：ingest→collections→token 流程、JSON ingest、鉴权（401/403/200/cookie）、
+SSE 收一条进度、transfers 全流程 + Release 一次、非回环无 token 拒启、优雅关、管理台根路径静态托管 + 登录/cookie 流程。使用说明见[管理台文档](../docs/web-console.md)。

@@ -34,9 +34,13 @@ L0 内核   core（类型+线上契约+错误码，仅 stdlib）
 | `library` | L2 | 合集增删改、共享范围 → ShareSnapshot、路径安全 |
 | `transfer` | L2 | `.part` 续传、整文件 sha256 校验、原子改名、进度/取消；`ChunkFetcher` 并发分块 + `.part.state` 位图续传 |
 | `rpc` | L2 | drive 协议 v1 服务端/客户端（核心 4 方法 + `x.chunk.*` 扩展） |
-| `api` | L3 | 本地 HTTP JSON + SSE 管理面 |
-| `web` | L3 | 零依赖 ESM SDK、单文件 `panel.html`、四屏 `console` |
+| `api` | L3 | 本地 HTTP JSON + SSE 管理面，托管 `/` 管理台静态页面 |
+| `web` | L3 | 零依赖 ESM SDK、单文件 `panel.html`、四屏管理台 `console` |
 | `cmd/p2pdrive` | L3 | 单二进制入口：`serve / id / ingest / token / manifest / segments / ls / pull` 已接线 |
+
+## 管理台（Web 管理薄层）
+
+`p2pdrive serve --api 127.0.0.1:7460` 在同一个监听地址同时提供管理台和本地 API：`/` 是管理台、`/api/*` 是 API。设置 `--admin-token` 后支持页面登录框和 `/#token=<admin-token>` fragment 登录。详见 [管理台文档](docs/web-console.md)、[CLI 用法与参数教程](docs/cli.md)、[api 模块说明](api/README.md)。
 
 ## 目录
 
@@ -44,6 +48,7 @@ L0 内核   core（类型+线上契约+错误码，仅 stdlib）
 core/ blob/ net/ identity/ library/ transfer/ rpc/ api/
 web/{sdk,panel,console}/  cmd/p2pdrive/
 docs/spec/{architecture,wire,data-model,security,modules}.md
+docs/{cli,comparison,web-console}.md
 docs/adr/{001-ci-only-build,002-dependency-strategy,003-mvp1-chunking}.md
 scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
 约定.md  时间表.md  STATUS.md  CHANGELOG.md
@@ -51,20 +56,21 @@ scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
 
 ## 文档入口
 
-- `约定.md`：项目宪法（MVP-0 范围、冻结契约、纪律）
-- `docs/spec/architecture.md`：一页架构速览
-- `docs/spec/modules.md`：模块签名与文件清单
-- `docs/spec/wire.md`：线上协议 v1
-- `docs/spec/data-model.md`：数据模型
-- `docs/spec/security.md`：安全模型与硬测试
-- `docs/cli.md`：CLI 概念（ingest / token）与全部子命令、参数教程
-- `docs/comparison.md`：与 croc、magic-wormhole、FilePizza、LocalSend 等同类工具的对比矩阵
-- `CHANGELOG.md`：版本与发布说明
+- [约定.md](约定.md)：项目宪法（MVP-0 范围、冻结契约、纪律）
+- [docs/spec/architecture.md](docs/spec/architecture.md)：一页架构速览
+- [docs/spec/modules.md](docs/spec/modules.md)：模块签名与文件清单
+- [docs/spec/wire.md](docs/spec/wire.md)：线上协议 v1
+- [docs/spec/data-model.md](docs/spec/data-model.md)：数据模型
+- [docs/spec/security.md](docs/spec/security.md)：安全模型与硬测试
+- [docs/web-console.md](docs/web-console.md)：管理台（`/` 页面、`/api` 同监听、`#token` 登录与路由对照）
+- [docs/cli.md](docs/cli.md)：CLI 概念（ingest / token）与全部子命令、参数教程
+- [docs/comparison.md](docs/comparison.md)：与 croc、magic-wormhole、FilePizza、LocalSend 等同类工具的对比矩阵
+- [CHANGELOG.md](CHANGELOG.md)：版本与发布说明
 
 ## 当前状态（v0.1.0-mvp0）
 
 - 10 个模块的代码与单元测试已合流入 `1214`；`go`（deps / gofmt / build / vet / test / check-deps）、`web`（80 个 node 测试）、`e2e` 三个 CI job 在合流提交上全绿。
-- `cmd/p2pdrive` 已接线：`serve` 组装 identity/blob/library/transfer/net/rpc/api 并启动本地管理面与 P2P accept 循环；`id / ingest / token` 本地可用；`ls / pull` 走真实 invite → net.Dial → rpc；浏览器 classic 与 native 的 DataChannel 握手已对齐（label `ctl` + JSON init）。
+- `cmd/p2pdrive` 已接线：`serve` 组装 identity/blob/library/transfer/net/rpc/api 并启动本地管理面（[管理台](docs/web-console.md) + API）与 P2P accept 循环；`id / ingest / token` 本地可用；`ls / pull` 走真实 invite → net.Dial → rpc；浏览器 classic 与 native 的 DataChannel 握手已对齐（label `ctl` + JSON init）。
 - `blob` 支持外部引用：`p2pdrive ingest <file> --collection NAME [--path PATH]` 默认零拷贝登记外部文件（只记绝对路径 + size/mtime，不复制进 `blobs/`）；只有写入 `blob.db` 的引用可读，源文件缺失、被修改或未登记一律 `NOT_FOUND`（404）；需要独立副本时显式加 `--copy`，CAS 优先。
 - **MVP-1 分块（`1214-chunk` 分支，CI 验证中）**：每次 ingest 生成 `FileManifest`（固定 1 MiB 分块；ref 零拷贝同时算块哈希，`--copy` 分块写 CAS）；`blob.open` 透明兼容旧客户端；`hello.caps` 声明 `chunk.v1`，新增 `x.chunk.manifest` / `x.chunk.open`（按 `(scope, fileSha)` 鉴权）；新增 `p2pdrive manifest` / `p2pdrive segments` 与 `transfer.ChunkFetcher`（`.part.state` 位图续传、LimitReader 防超大流、错误分级重试）。不含分享站/seed/cache/搜索/审核/激励；多源调度留给未来独立 repo。详见 `docs/adr/003-mvp1-chunking.md`。
 - 仍处于 **MVP-0 预览**：`scripts/e2e.sh` 三条黄金（List / Pull / BrowserSave）仍为 `PENDING` 骨架，实网 NAT/TURN 端到端联调与性能冒烟未跑。详见 `STATUS.md` 与 `CHANGELOG.md`。

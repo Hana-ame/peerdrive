@@ -1,6 +1,8 @@
 # p2pdrive CLI 用法与参数教程
 
-> 对应 `cmd/p2pdrive`（分支 `1214`）。二进制构建：`go build -o p2pdrive ./cmd/p2pdrive`。
+> 对应 [`cmd/p2pdrive`](../cmd/p2pdrive/main.go)（分支 `1214`）。二进制构建：`go build -o p2pdrive ./cmd/p2pdrive`。
+>
+> 相关文档：[README](../README.md) · [管理台文档](web-console.md) · [api 模块说明](../api/README.md) · [web/console 源码](../web/console/index.html)
 
 ## 0. 先理解 2 个核心概念
 
@@ -30,7 +32,7 @@
 
 ## 1. `p2pdrive serve` —— 启动节点
 
-启动本地 HTTP API + 管理台 + RPC 服务 + P2P 监听。
+启动本地 HTTP API + [管理台](web-console.md) + RPC 服务 + P2P 监听。
 
 ```bash
 p2pdrive serve [flags]
@@ -51,9 +53,9 @@ p2pdrive serve [flags]
 
 补充：
 
-- API 与管理台共用同一个监听地址，默认在 `http://127.0.0.1:7460`：`/api/*` 是本地 API，`/` 是管理台。若从仓库根目录启动且存在 `web/console/index.html`，管理台会挂载在 `/`；旧的 `/console/` 会重定向到 `/`。
+- API 与管理台共用同一个监听地址，默认在 `http://127.0.0.1:7460`：`/api/*` 是本地 API，`/` 是[管理台](web-console.md)。若从仓库根目录启动且存在 [`web/console/index.html`](../web/console/index.html)，管理台会挂载在 `/`；旧的 `/console/` 会重定向到 `/`。
 - 设置 `--admin-token` 后，浏览器第一次打开 `/` 会显示 admin token 登录框；登录成功后服务端下发 HttpOnly 的 `pd_admin` cookie，页面和 `/api/events` SSE 都靠 cookie 鉴权，token 不需要放进 URL。
-- 也可以直接打开 `http://127.0.0.1:7460/#token=<admin-token>` 自动登录：token 放在 URL fragment 里，不会随请求发送到服务端；页面读取后立刻从地址栏移除。旧写法 `?token=<admin-token>` 仍兼容，但会出现在请求行/访问日志里，优先用 `#token=`。
+- 也可以直接打开 `http://127.0.0.1:7460/#token=<admin-token>` 自动登录：token 放在 URL fragment 里，不会随请求发送到服务端；页面读取后立刻从地址栏移除。旧写法 `?token=<admin-token>` 仍兼容，但会出现在请求行/访问日志里，优先用 `#token=`。详见[管理台登录与鉴权](web-console.md)。
 - 监听非回环地址（如 `0.0.0.0:7460`）时必须设置 `--admin-token`，否则 `serve` 直接拒绝启动；未设置 token 时管理台和 API 都只允许回环访问。
 - 浏览器端（`web/panel/panel.html`）只能走 `classic`，所以给浏览器供文件的节点用 `p2pdrive serve --proto classic`；CLI 互传用默认 `quic`。
 - 默认信令是公共 PeerJS（`wss://0.peerjs.com`，客户端自动拼 `/peerjs?key=peerjs...`）；信令只交换连接信息，文件数据仍走 P2P。公共云无 SLA 且与他人共享，正式使用可 `--signal` 或 `P2PDRIVE_SIGNAL` 换自建 PeerServer；隐私敏感场景可用 `--signal ""` 关闭信令（仅直连）。
@@ -375,7 +377,7 @@ p2pdrive serve --storage ./nodeA --proto classic --api 127.0.0.1:7460
 
 p2pdrive ingest ./photo.jpg --storage ./nodeA --collection pics --path 2026/photo.jpg
 p2pdrive token --storage ./nodeA --scope pics --ttl 2h
-# 把 invite URI 给 web/panel/panel.html（或通过 /console/ 生成的 invite）
+# 把 invite URI 给 web/panel/panel.html（或通过 http://127.0.0.1:7460/ 管理台签发/复制 invite，见 web-console.md）
 ```
 
 ### 关于零拷贝引用（默认行为）

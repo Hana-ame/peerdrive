@@ -810,8 +810,11 @@ api/
   server.go   Server / New / Handler / Serve / 鉴权中间件
   routes.go   各 handler
   events.go   in-proc Hub（SSE 广播）
-  static.go   /console 静态文件（M5）
+  static.go   /console 旧路径重定向到 /
+  web.go      / 管理台静态托管、/__web/* 会话与登录接口
 ```
+
+实现与完整说明见 [`api/README.md`](../../api/README.md)、[`docs/web-console.md`](../web-console.md)。
 
 ### API（HTTP）
 
@@ -830,7 +833,11 @@ api/
 | POST | `/api/transfers` | `{uri, path, out}` | `{id}` |
 | DELETE | `/api/transfers/{id}` | — | 204 |
 | GET | `/api/events` | — | `text/event-stream`：`data: {"type":"transfer.progress","job":{...}}\n\n` |
-| GET | `/console/*` | — | 静态（M5） |
+| GET | `/` | — | 管理台静态页面（`ConsoleDir` 非空时；源码见 [`web/console/index.html`](../../web/console/index.html)） |
+| GET | `/__web/session` | — | `{protected, authenticated}` |
+| POST | `/__web/login` | `{token}` | 校验 admin token 并下发 `pd_admin` cookie（支持 `/#token=` fragment 登录） |
+| POST | `/__web/logout` | — | 清除 `pd_admin` cookie |
+| GET | `/console/*` | — | 旧路径保留兼容，鉴权后 301 重定向到 `/` |
 
 Go 侧：
 
@@ -866,7 +873,7 @@ func (s *Server) Serve(ctx context.Context) error // 默认 Addr "127.0.0.1:7460
 
 ### 测试
 
-`httptest`：ingest→collections→share→token 的流程；鉴权（无 token 非回环 403；带 token 200）；SSE 收到一条 progress。
+`httptest`：ingest→collections→share→token 的流程；鉴权（无 token 非回环 403；带 token 200）；SSE 收到一条 progress；管理台 `/` 静态托管与 `/__web/login` cookie 登录流程（见 [`api/web_test.go`](../../api/web_test.go)）。
 
 ---
 
@@ -888,8 +895,10 @@ web/sdk/rpc.js       hello / share.get / blob.open 客户端
 web/sdk/sha256.js    增量 SHA-256（取自 peerdrive-client 的纯 JS 实现）
 web/sdk/save.js      showSaveFilePicker 流式写盘 / 内存 Blob 回退
 web/panel/panel.html 单文件消费端（build.mjs 把 sdk 内联成 <script>）
-web/console/{index.html,console.js,console.css}  四屏：合集 / 共享 / 传输 / 节点（原生 ESM）
+web/console/{index.html,console.js,console.css}  四屏管理台：合集 / 分享 / 传输 / 节点（原生 ESM，挂在 /，见 ../../docs/web-console.md）
 ```
+
+管理台与 API 共用同一个 `--api` 监听地址：`/` 为管理台，`/api/*` 为 API；登录与 `#token` 用法见 [`docs/web-console.md`](../web-console.md)。
 
 ### API（JS）
 
@@ -947,6 +956,7 @@ cmd/p2pdrive/
 p2pdrive serve  [--storage DIR] [--api 127.0.0.1:7460] [--signal URL] [--proto quic|hy2|classic]
                 [--bandwidth N] [--listen :0] [--max-peers 16] [--secret S] [--admin-token T]
                 [--stun host:port,...]
+# --api 同时托管本地 API (/api/*) 与管理台 (/)，见 docs/web-console.md
 p2pdrive id     [--storage DIR]                             # 打印 nodeID + invite
 p2pdrive ingest <file> --storage DIR --collection NAME [--path PATH] [--copy]  # 默认外部引用零拷贝；--copy 分块复制进 CAS
 p2pdrive token  --storage DIR --scope colA [--ttl 24h] [--signal URL]  # 打印 token + invite uri
