@@ -396,6 +396,22 @@ func (b *fakeBroker) url() string {
 	return "ws" + strings.TrimPrefix(b.srv.URL, "http")
 }
 
+// waitPeer 等 peer 完成信令注册，避免 dialer 的 OFFER 早于 listener 连上 broker 被丢弃。
+func (b *fakeBroker) waitPeer(t *testing.T, id string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		b.mu.Lock()
+		_, ok := b.peers[id]
+		b.mu.Unlock()
+		if ok {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("fakeBroker: peer %s did not register", id)
+}
+
 func newTestLink(t *testing.T, cfg Config) *Link {
 	t.Helper()
 	if cfg.STUN == nil {
@@ -423,12 +439,12 @@ func TestLinkContract(t *testing.T) {
 	for _, proto := range protos {
 		proto := proto
 		t.Run(proto, func(t *testing.T) {
-			runLinkContract(t, broker.url(), proto)
+			runLinkContract(t, broker, proto)
 		})
 	}
 }
 
-func runLinkContract(t *testing.T, signal, proto string) {
+func runLinkContract(t *testing.T, broker *fakeBroker, proto string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -436,16 +452,17 @@ func runLinkContract(t *testing.T, signal, proto string) {
 	listener := newTestLink(t, Config{
 		PeerID: "listener-" + proto + "-" + randHex(3),
 		Secret: secret,
-		Signal: signal,
+		Signal: broker.url(),
 		Proto:  proto,
 	})
 	dialer := newTestLink(t, Config{
 		PeerID: "dialer-" + proto + "-" + randHex(3),
 		Secret: secret,
-		Signal: signal,
+		Signal: broker.url(),
 		Proto:  proto,
 	})
 	go func() { _ = listener.Start(ctx) }()
+	broker.waitPeer(t, listener.cfg.PeerID)
 
 	accepted := make(chan Session, 1)
 	acceptErr := make(chan error, 1)
@@ -605,6 +622,7 @@ func TestLinkProtoMismatch(t *testing.T) {
 		Proto:  "hy2",
 	})
 	go func() { _ = listener.Start(ctx) }()
+	broker.waitPeer(t, listener.cfg.PeerID)
 
 	_, err := dialer.Dial(ctx, listener.cfg.PeerID, DialOptions{Timeout: 15 * time.Second})
 	if err == nil {
@@ -640,6 +658,7 @@ func TestLinkWrongSecret(t *testing.T) {
 		Proto:  "classic",
 	})
 	go func() { _ = listener.Start(ctx) }()
+	broker.waitPeer(t, listener.cfg.PeerID)
 
 	start := time.Now()
 	_, err := dialer.Dial(ctx, listener.cfg.PeerID, DialOptions{Timeout: 15 * time.Second})
