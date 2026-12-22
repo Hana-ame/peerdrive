@@ -7,7 +7,7 @@ import { establish, ctlHandshake, randomId } from './rtc.js'
 import { Mux } from './mux.js'
 import { RpcClient, CHUNK_CAP } from './rpc.js'
 import { SdkError, ERR } from './errors.js'
-import { Sha256 } from './sha256.js'
+import { Sha256, sha256Hex } from './sha256.js'
 import { saveStream, defaultSaveEnv } from './save.js'
 import { createResumeStore, stageToPart, exportStaged } from './resume.js'
 
