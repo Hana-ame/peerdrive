@@ -517,7 +517,38 @@ describe('client/connect 全链路（伪服务端）', () => {
     client.close()
   })
 
-  it('chunk.v1 某块字节被篡改 → save reject ERR_SHA_MISMATCH 并 abort', async () => {
+  it('chunk.v1 某块首次截断 → 自动重试同块成功，不 abort、不吐半块', async () => {
+    let first = true
+    const h = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m !== 'x.chunk.open' || req.p.idx !== 1 || !first) return false
+        first = false
+        const ch = CHUNKS[1]
+        const header = encodeMsg({ ok: true, fileSha: req.p.fileSha, idx: 1, sha: ch.sha, size: ch.n })
+        ctx.respond(concatBytes(header, CONTENT.subarray(ch.off, ch.off + Math.max(0, ch.n - 1))))
+        return true
+      },
+    })
+    const { env, files } = makeFileEnv()
+    const client = await connect(URI, {
+      WebSocket: h.WebSocketImpl,
+      RTCPeerConnection: h.RTCPeerConnectionImpl,
+      env,
+      chunkRetryBaseMs: 0,
+    })
+    const res = await client.save('col/dir/a.bin', { name: 'retry.bin' })
+    assert.deepEqual(res, { bytes: CONTENT.length, shaOk: true })
+    assert.equal(files.length, 1)
+    assert.equal(files[0].aborted, false)
+    assert.equal(files[0].closed, true)
+    assert.deepEqual(cat(...files[0].chunks), CONTENT)
+    assert.deepEqual(files[0].chunks.map((c) => c.length), CHUNKS.map((c) => c.n))
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 1).length, 2)
+    client.close()
+  })
+
+  it('chunk.v1 某块字节被篡改 → 重试到上限后 reject ERR_SHA_MISMATCH 并 abort', async () => {
     const h = makeHarness({
       chunkCaps: true,
       override: (req, ctx) => {
@@ -531,10 +562,16 @@ describe('client/connect 全链路（伪服务端）', () => {
       },
     })
     const { env, files } = makeFileEnv()
-    const client = await connect(URI, { WebSocket: h.WebSocketImpl, RTCPeerConnection: h.RTCPeerConnectionImpl, env })
+    const client = await connect(URI, {
+      WebSocket: h.WebSocketImpl,
+      RTCPeerConnection: h.RTCPeerConnectionImpl,
+      env,
+      chunkRetryBaseMs: 0,
+    })
     await assert.rejects(() => client.save('col/dir/a.bin'), (e) => e.code === 'ERR_SHA_MISMATCH')
     assert.equal(files.length, 1)
     assert.equal(files[0].aborted, true)
+    assert.equal(h.requests.filter((r) => r.m === 'x.chunk.open' && r.p.idx === 1).length, 3)
     client.close()
   })
 

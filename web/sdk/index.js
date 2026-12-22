@@ -45,6 +45,8 @@ export function findEntry(snapshot, path) {
  *   env?,                   // 注入 saveStream 环境（测试用）
  *   WebSocket?, RTCPeerConnection?,   // 注入实现（测试用）
  *   signalTimeoutMs?, connectTimeoutMs?, heartbeatMs?, peerId?, signalToken?, connectionId?, metadata?
+ *   chunkMaxAttempts?, chunkRetryBaseMs?, chunkIdleTimeoutMs?
+ *                           // chunk.v1 单块重试/超时（默认 3 次尝试、300ms 退避基数、30s 空闲超时）
  * }
  */
 export async function connect(uri, opts = {}) {
@@ -169,85 +171,227 @@ export async function connect(uri, opts = {}) {
   return client
 }
 
+const MAX_CHUNK_BYTES = 1 << 20 // 与 core.ChunkSize 一致：单块缓冲上限 1 MiB
+const CHUNK_MAX_ATTEMPTS = 3
+const CHUNK_RETRY_BASE_MS = 300
+const CHUNK_IDLE_TIMEOUT_MS = 30000
+
+function isRetryableChunkError(err, rpc) {
+  if (!err || (rpc && rpc.closed)) return false
+  return (
+    err.code === ERR.TIMEOUT ||
+    err.code === ERR.TRUNCATED ||
+    err.code === ERR.RESET ||
+    err.code === ERR.SHA_MISMATCH ||
+    err.code === ERR.CLOSED
+  )
+}
+
 /**
  * ChunkBodyReader：按 manifest 顺序逐块调用 x.chunk.open 的只读流。
- * 每块校验 header.sha/header.size 对齐 manifest，读完校验整块 sha256；任一块失败立即报错。
- * read() 返回 Uint8Array 片段，null 表示读完；close() 关闭当前流（幂等）。
+ * 每次 read() 只处理一块：先把整块收进 Uint8Array(ch.n)（上限 1 MiB）并校验 header/长度/sha256，
+ * 通过后才把整块交给调用方（saveStream 不会看到半块或脏字节）；超时/截断/流错误/块 sha 不符时
+ * 自动重试当前 idx（默认最多 3 次尝试）。整条 rpc 连接关闭（rpc.closed）时不重试。
+ * null 表示读完；close() 幂等并会中断正在进行的读取/重试等待。
  */
 export class ChunkBodyReader {
-  constructor(rpc, manifest) {
+  constructor(rpc, manifest, opts = {}) {
     this.rpc = rpc
     this.manifest = manifest
     this.idx = 0
-    this.cur = null
-    this.curBody = null
-    this.curHash = null
-    this.curDone = 0
     this.closed = false
     this.done = false
+    const attempts = Number(opts.maxAttempts)
+    this.maxAttempts = Number.isFinite(attempts) && attempts >= 1 ? Math.floor(attempts) : CHUNK_MAX_ATTEMPTS
+    const baseMs = Number(opts.retryBaseMs)
+    this.retryBaseMs = Number.isFinite(baseMs) && baseMs >= 0 ? baseMs : CHUNK_RETRY_BASE_MS
+    const idleMs = Number(opts.idleTimeoutMs)
+    this.idleTimeoutMs = Number.isFinite(idleMs) && idleMs >= 0 ? idleMs : CHUNK_IDLE_TIMEOUT_MS
+    this._curBody = null
+    this._cancelRead = null
+    this._cancelSleep = null
+    this._cancelTimeout = null
   }
 
-  async _openChunk(i) {
-    const ch = this.manifest.chunks[i]
-    const { header, body } = await this.rpc.openChunk(this.manifest.fileSha, i)
-    if (header.sha !== ch.sha || header.size !== ch.n) {
+  _timeout(promise, message, onLateResolve) {
+    if (!(this.idleTimeoutMs > 0)) return promise
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let timer = null
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        if (timer !== null) clearTimeout(timer)
+        if (this._cancelTimeout === cancel) this._cancelTimeout = null
+        fn(value)
+      }
+      const cancel = (err) => finish(reject, err || new SdkError(ERR.CLOSED, 'chunk reader is closed'))
+      timer = setTimeout(() => finish(reject, new SdkError(ERR.TIMEOUT, message)), this.idleTimeoutMs)
+      this._cancelTimeout = cancel
+      Promise.resolve(promise).then(
+        (value) => {
+          if (!settled) finish(resolve, value)
+          else if (typeof onLateResolve === 'function') {
+            try {
+              onLateResolve(value)
+            } catch {}
+          }
+        },
+        (err) => {
+          if (!settled) finish(reject, err)
+        },
+      )
+    })
+  }
+
+  _sleep(ms) {
+    if (!(ms > 0)) return Promise.resolve()
+    return new Promise((resolve) => {
+      let done = false
+      let timer = null
+      const finish = () => {
+        if (done) return
+        done = true
+        if (timer !== null) clearTimeout(timer)
+        if (this._cancelSleep === finish) this._cancelSleep = null
+        resolve()
+      }
+      timer = setTimeout(finish, ms)
+      this._cancelSleep = finish
+    })
+  }
+
+  async _readChunkOnce(i, ch) {
+    const { header, body } = await this._timeout(
+      this.rpc.openChunk(this.manifest.fileSha, i),
+      `chunk ${i}: open timeout`,
+      (res) => {
+        if (res && res.body) {
+          try {
+            res.body.close()
+          } catch {}
+        }
+      },
+    )
+    if (this.closed) {
       try {
         body.close()
       } catch {}
-      throw new SdkError(ERR.PROTOCOL, `chunk ${i}: header sha/size mismatch`)
+      throw new SdkError(ERR.CLOSED, 'chunk reader is closed')
     }
-    this.cur = ch
-    this.curBody = body
-    this.curHash = new Sha256()
-    this.curDone = 0
+    this._curBody = body
+    try {
+      if (!header || header.sha !== ch.sha || header.size !== ch.n) {
+        throw new SdkError(ERR.PROTOCOL, `chunk ${i}: header sha/size mismatch`)
+      }
+      const buf = new Uint8Array(ch.n)
+      const hash = new Sha256()
+      let off = 0
+      while (off < ch.n) {
+        if (this.closed) throw new SdkError(ERR.CLOSED, 'chunk reader is closed')
+        const piece = await this._timeout(
+          body.read(),
+          `chunk ${i}: read timeout after ${off}/${ch.n} bytes`,
+        )
+        if (piece === null || piece === undefined) {
+          throw new SdkError(ERR.TRUNCATED, `chunk ${i}: ended after ${off}/${ch.n} bytes`)
+        }
+        if (!piece.length) continue
+        if (off + piece.length > ch.n) {
+          throw new SdkError(ERR.PROTOCOL, `chunk ${i}: body exceeds declared size ${ch.n}`)
+        }
+        buf.set(piece, off)
+        hash.update(piece)
+        off += piece.length
+      }
+      const got = hash.digestHex()
+      if (got !== ch.sha) {
+        throw new SdkError(ERR.SHA_MISMATCH, `chunk ${i}: sha256 mismatch: got ${got}, want ${ch.sha}`)
+      }
+      return buf
+    } finally {
+      if (this._curBody === body) this._curBody = null
+      try {
+        body.close()
+      } catch {}
+    }
+  }
+
+  async _readChunk(i) {
+    const ch = this.manifest && Array.isArray(this.manifest.chunks) ? this.manifest.chunks[i] : null
+    if (!ch || ch.i !== i || !Number.isSafeInteger(ch.n) || ch.n <= 0 || ch.n > MAX_CHUNK_BYTES) {
+      throw new SdkError(ERR.PROTOCOL, `chunk ${i}: invalid size ${ch && ch.n}`)
+    }
+    let lastErr = null
+    for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
+      if (this.closed || this.rpc.closed) {
+        throw lastErr || new SdkError(ERR.CLOSED, this.rpc.closed ? 'rpc client is closed' : 'chunk reader is closed')
+      }
+      try {
+        return await this._readChunkOnce(i, ch)
+      } catch (err) {
+        lastErr = err
+        if (this.closed || this.rpc.closed) break
+        if (!isRetryableChunkError(err, this.rpc) || attempt >= this.maxAttempts) break
+        await this._sleep(this.retryBaseMs * 2 ** (attempt - 1))
+      }
+    }
+    throw lastErr || new SdkError(ERR.CLOSED, 'chunk reader is closed')
   }
 
   async read() {
     if (this.closed) throw new SdkError(ERR.CLOSED, 'chunk reader is closed')
-    for (;;) {
-      if (this.done || this.idx >= this.manifest.chunks.length) {
-        this.done = true
-        return null
-      }
-      if (!this.curBody) await this._openChunk(this.idx)
-      let piece
-      try {
-        piece = await this.curBody.read()
-      } catch (err) {
-        this.close()
-        throw err
-      }
-      if (piece !== null) {
-        this.curHash.update(piece)
-        this.curDone += piece.length
-        return piece
-      }
-      const ch = this.cur
-      const got = this.curHash.digestHex()
-      try {
-        this.curBody.close()
-      } catch {}
-      this.cur = null
-      this.curBody = null
-      this.curHash = null
-      this.curDone = 0
-      if (got !== ch.sha) {
-        this.close()
-        throw new SdkError(ERR.SHA_MISMATCH, `chunk ${this.idx} sha256 mismatch: got ${got}, want ${ch.sha}`)
-      }
+    if (this.done || this.idx >= this.manifest.chunks.length) {
+      this.done = true
+      return null
+    }
+    const i = this.idx
+    let cancelRead
+    const cancelPromise = new Promise((_, reject) => {
+      cancelRead = reject
+    })
+    this._cancelRead = cancelRead
+    try {
+      const buf = await Promise.race([this._readChunk(i), cancelPromise])
+      if (this.closed) throw new SdkError(ERR.CLOSED, 'chunk reader is closed')
       this.idx += 1
-      if (this.idx >= this.manifest.chunks.length) {
-        this.done = true
-        return null
-      }
+      if (this.idx >= this.manifest.chunks.length) this.done = true
+      return buf
+    } catch (err) {
+      if (this._cancelRead === cancelRead) this._cancelRead = null
+      this.close()
+      throw err
+    } finally {
+      if (this._cancelRead === cancelRead) this._cancelRead = null
     }
   }
 
   close() {
     if (this.closed) return
     this.closed = true
-    const body = this.curBody
-    this.curBody = null
+    const cancelRead = this._cancelRead
+    this._cancelRead = null
+    if (cancelRead) {
+      try {
+        cancelRead(new SdkError(ERR.CLOSED, 'chunk reader is closed'))
+      } catch {}
+    }
+    const cancelTimeout = this._cancelTimeout
+    this._cancelTimeout = null
+    if (cancelTimeout) {
+      try {
+        cancelTimeout(new SdkError(ERR.CLOSED, 'chunk reader is closed'))
+      } catch {}
+    }
+    const cancelSleep = this._cancelSleep
+    this._cancelSleep = null
+    if (cancelSleep) {
+      try {
+        cancelSleep()
+      } catch {}
+    }
+    const body = this._curBody
+    this._curBody = null
     if (body) {
       try {
         body.close()
@@ -342,7 +486,12 @@ class Client {
         if (manifest.size !== e.size) {
           throw new SdkError(ERR.PROTOCOL, `manifest size ${manifest.size} != entry size ${e.size}`)
         }
-        return { body: new ChunkBodyReader(this.rpc, manifest), mode: 'chunk', manifest }
+        const chunkOpts = {
+          maxAttempts: this._opts.chunkMaxAttempts,
+          retryBaseMs: this._opts.chunkRetryBaseMs,
+          idleTimeoutMs: this._opts.chunkIdleTimeoutMs,
+        }
+        return { body: new ChunkBodyReader(this.rpc, manifest, chunkOpts), mode: 'chunk', manifest }
       }
     }
     const { body } = await this.rpc.blobOpen(e.sha, { off, n: 0 })

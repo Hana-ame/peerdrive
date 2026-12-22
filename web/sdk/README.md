@@ -7,7 +7,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `index.js` | `connect(uri, opts) → Client`：`node` / `scope` / `hasCap()` / `supportsChunks` / `share()` / `open(path,{off})` / `save(path,{name,onProgress})` / `ping()` / `close()`；节点声明 `chunk.v1` 时 `open`/`save` 通过 manifest + 逐块 sha 校验读取，否则回退 `blob.open` |
+| `index.js` | `connect(uri, opts) → Client`：`node` / `scope` / `hasCap()` / `supportsChunks` / `share()` / `open(path,{off})` / `save(path,{name,onProgress})` / `ping()` / `close()`；节点声明 `chunk.v1` 时 `open`/`save` 通过 manifest + 逐块 sha 校验读取，否则回退 `blob.open`；`ChunkBodyReader` 按 1 MiB 整块缓冲、校验通过才吐出，块级超时/截断/校验失败自动重试当前块（默认 3 次尝试，不跨整条连接断线续传） |
 | `invite.js` | `parseInvite('p2pdrive://<32hex>?s=&t=&d=')` → `{nodeId, signal, token, direct}` |
 | `signal.js` | PeerJS 兼容 WS 子集：`OPEN/OFFER/ANSWER/CANDIDATE/HEARTBEAT/LEAVE/ERROR`；`buildSignalUrl()` |
 | `rtc.js` | 浏览器做 offerer：`createDataChannel('ctl',{ordered:true})` → OFFER（metadata `p2pd/1;proto=classic`）→ ANSWER → DC open → `ctlHandshake()`（先发 `{"type":"init","proto":"classic"}`，等节点回同形 init） |
