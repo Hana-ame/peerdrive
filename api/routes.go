@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/share/token", s.handleShareToken)
 	m.HandleFunc("GET /api/transfers", s.handleListTransfers)
 	m.HandleFunc("POST /api/transfers", s.handleCreateTransfer)
+	m.HandleFunc("GET /api/transfers/{id}/download", s.handleDownloadTransfer)
 	m.HandleFunc("DELETE /api/transfers/{id}", s.handleCancelTransfer)
 	m.HandleFunc("GET /api/events", s.handleEvents)
 	s.registerConsole(m)
@@ -611,6 +613,98 @@ func (s *Server) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleDownloadTransfer streams the finished destination file of a native
+// transfer job to the browser as an attachment. The file on disk is read-only
+// for this request; nothing is removed after the browser downloads it.
+func (s *Server) handleDownloadTransfer(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Transfer == nil {
+		writeError(w, core.E(core.ErrInternal, "transfer not configured"))
+		return
+	}
+	id := r.PathValue("id")
+	var job *Job
+	for _, j := range s.deps.Transfer.List() {
+		if j.ID == id {
+			found := j
+			job = &found
+			break
+		}
+	}
+	if job == nil {
+		writeError(w, core.E(core.ErrNotFound, "transfer %q not found", id))
+		return
+	}
+	if job.State != "done" {
+		writeError(w, core.E(core.ErrBadRequest, "transfer %q is not done (state=%s)", id, job.State))
+		return
+	}
+	f, err := os.Open(job.Dst)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, core.E(core.ErrNotFound, "transfer destination not found"))
+			return
+		}
+		writeError(w, core.E(core.ErrInternal, "open transfer destination: %v", err))
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		writeError(w, core.E(core.ErrInternal, "stat transfer destination: %v", err))
+		return
+	}
+	if !st.Mode().IsRegular() {
+		writeError(w, core.E(core.ErrNotFound, "transfer destination is not a regular file"))
+		return
+	}
+	size := st.Size()
+	start, length := int64(0), size
+	status := http.StatusOK
+	rangeHeader := strings.TrimSpace(r.Header.Get("Range"))
+	if rangeHeader != "" {
+		var perr error
+		start, length, perr = parseDownloadRange(rangeHeader, size)
+		if perr != nil {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+			writeErrorCode(w, http.StatusRequestedRangeNotSatisfiable, core.ErrRange, perr.Error())
+			return
+		}
+		status = http.StatusPartialContent
+	}
+	if start > 0 {
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			writeError(w, core.E(core.ErrInternal, "seek transfer destination: %v", err))
+			return
+		}
+	}
+	name := filepath.Base(job.Path)
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = filepath.Base(job.Dst)
+	}
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = "download"
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", disposition)
+	h.Set("Content-Length", strconv.FormatInt(length, 10))
+	h.Set("Accept-Ranges", "bytes")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if status == http.StatusPartialContent {
+		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+length-1, size))
+	}
+	w.WriteHeader(status)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = io.Copy(w, io.LimitReader(f, length))
 }
 
 // ---- GET /api/events (SSE) ----

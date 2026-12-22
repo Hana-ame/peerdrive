@@ -664,6 +664,62 @@ func TestDownloadCollectionEntry(t *testing.T) {
 	}
 }
 
+func TestDownloadTransferDestination(t *testing.T) {
+	e := newTestEnv("")
+	h := e.srv.Handler()
+	const loop = "127.0.0.1:40018"
+
+	dst := filepath.Join(t.TempDir(), "movie.bin")
+	if err := os.WriteFile(dst, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.tm.mu.Lock()
+	e.tm.jobs["t1"] = Job{ID: "t1", Path: "media/movie.bin", Size: 10, Done: 10, State: "done", Dst: dst}
+	e.tm.jobs["t2"] = Job{ID: "t2", Path: "media/running.bin", State: "running", Dst: dst}
+	e.tm.order = append(e.tm.order, "t1", "t2")
+	e.tm.mu.Unlock()
+
+	rec := doJSON(t, h, http.MethodGet, "/api/transfers/t1/download", "", loop, nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != "0123456789" {
+		t.Fatalf("transfer download status = %d body = %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") || !strings.Contains(got, "movie.bin") {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "10" {
+		t.Fatalf("Content-Length = %q", got)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/transfers/t1/download", "", loop, map[string]string{"Range": "bytes=2-5"})
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "2345" {
+		t.Fatalf("range status = %d body = %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Range"); got != "bytes 2-5/10" {
+		t.Fatalf("Content-Range = %q", got)
+	}
+
+	rec = doJSON(t, h, http.MethodHead, "/api/transfers/t1/download", "", loop, nil)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 || rec.Header().Get("Content-Length") != "10" {
+		t.Fatalf("HEAD status = %d body = %d len = %s", rec.Code, rec.Body.Len(), rec.Header().Get("Content-Length"))
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/transfers/t2/download", "", loop, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("running transfer status = %d, want 400", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/transfers/nope/download", "", loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown transfer status = %d, want 404", rec.Code)
+	}
+	if err := os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/transfers/t1/download", "", loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing destination status = %d, want 404", rec.Code)
+	}
+}
+
 func TestAuthToken(t *testing.T) {
 	e := newTestEnv("s3cret")
 	h := e.srv.Handler()

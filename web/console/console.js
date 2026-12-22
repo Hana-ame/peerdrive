@@ -382,6 +382,9 @@ function jobRow(j) {
   const pct = size > 0 ? Math.min(100, Math.round((done / size) * 100)) : (j.state === 'done' ? 100 : 0);
   const active = j.state === 'queued' || j.state === 'running';
   const id = String(j.id || '');
+  const action = active
+    ? `<button type="button" class="btn btn-danger btn-sm" data-cancel="${esc(id)}">取消</button>`
+    : (j.state === 'done' ? `<a class="btn btn-ghost btn-sm btn-link" href="/api/transfers/${encodeURIComponent(id)}/download" download>下载</a>` : '');
   return `<tr>
     <td>
       <span class="state state-${esc(j.state)}">${esc(j.state)}</span>
@@ -396,7 +399,7 @@ function jobRow(j) {
       <div class="hint">${fmtBytes(done)} / ${fmtBytes(size)}</div>
     </td>
     <td class="mono small path-cell">${esc(j.dst || '')}</td>
-    <td>${active ? `<button type="button" class="btn btn-danger btn-sm" data-cancel="${esc(id)}">取消</button>` : ''}</td>
+    <td>${action}</td>
   </tr>`;
 }
 

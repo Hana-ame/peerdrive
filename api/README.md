@@ -20,7 +20,8 @@
 - `GET /api/node` · `POST /api/ingest`（raw body + `?collection=&path=`；或 `Content-Type: application/json` 的 `{localPath,collection?,path?}`）
 - `GET /api/collections` · `GET/PUT/DELETE /api/collections/{name}` · `GET /api/collections/{name}/download?path=<entry-path>` · `POST /api/share/token`
   - 下载路由从 `Store.Open` 流式输出（CAS / ref / chunked manifest 透明兼容），强制 `Content-Disposition: attachment` + `application/octet-stream`，带 `Content-Length`、`Accept-Ranges: bytes`，支持 `HEAD` 和单段 `Range`（断点续传）；只读，不删除节点存储中的源文件
-- `GET/POST /api/transfers` · `DELETE /api/transfers/{id}` · `GET /api/events`（SSE，`data: {...}\n\n` + 25s `: ping`）
+- `GET/POST /api/transfers` · `GET/HEAD /api/transfers/{id}/download` · `DELETE /api/transfers/{id}` · `GET /api/events`（SSE，`data: {...}\n\n` + 25s `: ping`）
+  - transfer 下载路由仅在任务 `state=done` 时读取 `dst` 文件流式输出（attachment + Range/HEAD），只读、不删除本地目标文件
 - `GET /`（`ConsoleDir` 非空时；管理台静态页面，无需先带 token；界面源码见 [`web/console/index.html`](../web/console/index.html)）
 - `GET /__web/session` · `POST /__web/login` `{token}` · `POST /__web/logout`（管理台登录/会话 cookie，实现见 [`api/web.go`](web.go)）
 - `GET /console/`（旧路径，保留兼容；经过鉴权后 301 重定向到 `/`，实现见 [`api/static.go`](static.go)）

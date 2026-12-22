@@ -831,6 +831,7 @@ api/
 | DELETE | `/api/collections/{name}` | — | 204 |
 | POST | `/api/share/token` | `{scope, ttlSec}` | `{token, uri}` |
 | GET | `/api/transfers` | — | `{jobs:[Job]}` |
+| GET | `/api/transfers/{id}/download` | — | 已完成任务的 `dst` 文件流（attachment；支持 `HEAD` 与单段 `Range`；只读） |
 | POST | `/api/transfers` | `{uri, path, out}` | `{id}` |
 | DELETE | `/api/transfers/{id}` | — | 204 |
 | GET | `/api/events` | — | `text/event-stream`：`data: {"type":"transfer.progress","job":{...}}\n\n` |
