@@ -41,6 +41,12 @@ type Store interface {
 	Open(sha core.Hash, off, n int64) (io.ReadCloser, error)
 }
 
+// ChunkStore 是 blob.Store 的分块扩展能力（可选；store 实现它时 hello.caps 声明 chunk.v1）。
+type ChunkStore interface {
+	ManifestPage(fileSha core.Hash, after, limit int) (core.ChunkManifestResult, error)
+	OpenChunk(fileSha core.Hash, idx int) (core.Chunk, io.ReadCloser, error)
+}
+
 // Caller 是 hello 换来的调用方身份（由 Gate 决定）。
 type Caller struct {
 	Scope  string // "all" 或 token 里的 scope
@@ -86,6 +92,18 @@ func NewServer(d Deps) *Server {
 		d.Caps = []string{"sha256", "range"}
 	}
 	d.Caps = append([]string(nil), d.Caps...)
+	if _, ok := d.Store.(ChunkStore); ok {
+		has := false
+		for _, c := range d.Caps {
+			if c == core.ChunkCaps {
+				has = true
+				break
+			}
+		}
+		if !has {
+			d.Caps = append(d.Caps, core.ChunkCaps)
+		}
+	}
 	logger := d.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -152,6 +170,16 @@ type pingResponse struct {
 	core.PingResult
 }
 
+type chunkManifestResponse struct {
+	OK bool `json:"ok"`
+	core.ChunkManifestResult
+}
+
+type chunkOpenResponse struct {
+	OK bool `json:"ok"`
+	core.ChunkOpenHeader
+}
+
 // handleStream 处理一条流上的一个请求。
 func (s *Server) handleStream(ctx context.Context, sess net.Session, st net.Stream, ss *sessionState) {
 	defer func() { _ = st.Close() }()
@@ -186,6 +214,10 @@ func (s *Server) handleStream(ctx context.Context, sess net.Session, st net.Stre
 		s.handleShareGet(st, caller)
 	case "blob.open":
 		s.handleBlobOpen(st, caller, req.P)
+	case "x.chunk.manifest":
+		s.handleChunkManifest(st, caller, req.P)
+	case "x.chunk.open":
+		s.handleChunkOpen(st, caller, req.P)
 	case "ping":
 		s.handlePing(st)
 	default:
@@ -349,6 +381,94 @@ func (s *Server) handlePing(st net.Stream) {
 	resp := pingResponse{OK: true, PingResult: core.PingResult{T: time.Now().UnixNano()}}
 	if err := core.WriteMsg(st, resp); err != nil {
 		s.logger.Debug("rpc: write ping response", "err", err)
+	}
+}
+
+func (s *Server) handleChunkManifest(st net.Stream, caller Caller, raw json.RawMessage) {
+	var p core.ChunkManifestParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			s.writeErr(st, core.ErrBadRequest, "bad x.chunk.manifest params")
+			return
+		}
+	}
+	if s.deps.Lib == nil || s.deps.Store == nil {
+		s.writeErr(st, core.ErrInternal, "no store/library configured")
+		return
+	}
+	cs, ok := s.deps.Store.(ChunkStore)
+	if !ok {
+		s.writeErr(st, core.ErrUnsupported, "chunk capability not supported")
+		return
+	}
+	if !s.deps.Lib.Allows(caller.Scope, p.FileSha) {
+		s.writeErr(st, core.ErrNotFound, "file not found")
+		return
+	}
+	res, err := cs.ManifestPage(p.FileSha, p.After, p.Limit)
+	if err != nil {
+		if isNotFound(err) {
+			s.writeErr(st, core.ErrNotFound, "file not found")
+			return
+		}
+		s.writeErrCode(st, err)
+		return
+	}
+	if res.Chunks == nil {
+		res.Chunks = []core.Chunk{}
+	}
+	if err := core.WriteMsg(st, chunkManifestResponse{OK: true, ChunkManifestResult: res}); err != nil {
+		s.logger.Debug("rpc: write chunk manifest response", "err", err)
+	}
+}
+
+func (s *Server) handleChunkOpen(st net.Stream, caller Caller, raw json.RawMessage) {
+	var p core.ChunkOpenParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			s.writeErr(st, core.ErrBadRequest, "bad x.chunk.open params")
+			return
+		}
+	}
+	if s.deps.Lib == nil || s.deps.Store == nil {
+		s.writeErr(st, core.ErrInternal, "no store/library configured")
+		return
+	}
+	cs, ok := s.deps.Store.(ChunkStore)
+	if !ok {
+		s.writeErr(st, core.ErrUnsupported, "chunk capability not supported")
+		return
+	}
+	if !s.deps.Lib.Allows(caller.Scope, p.FileSha) {
+		s.writeErr(st, core.ErrNotFound, "file not found")
+		return
+	}
+	ch, rc, err := cs.OpenChunk(p.FileSha, p.Index)
+	if err != nil {
+		switch {
+		case isNotFound(err):
+			s.writeErr(st, core.ErrNotFound, "chunk not found")
+		default:
+			s.writeErrCode(st, err)
+		}
+		return
+	}
+	defer func() { _ = rc.Close() }()
+	hdr := chunkOpenResponse{OK: true, ChunkOpenHeader: core.ChunkOpenHeader{
+		FileSha: p.FileSha,
+		Index:   ch.Index,
+		Sha:     ch.Sha,
+		Size:    ch.N,
+	}}
+	if err := core.WriteMsg(st, hdr); err != nil {
+		s.logger.Debug("rpc: write chunk open header", "err", err)
+		return
+	}
+	if ch.N == 0 {
+		return
+	}
+	if _, err := io.CopyN(st, rc, ch.N); err != nil {
+		s.logger.Debug("rpc: chunk stream aborted", "file", p.FileSha, "idx", p.Index, "err", err)
 	}
 }
 

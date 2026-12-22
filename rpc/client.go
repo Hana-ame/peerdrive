@@ -35,7 +35,7 @@ func Dial(ctx context.Context, sess net.Session, o ClientOptions) (*Client, erro
 		return nil, core.E(core.ErrBadRequest, "nil session")
 	}
 	if len(o.Caps) == 0 {
-		o.Caps = []string{"range"}
+		o.Caps = []string{"range", core.ChunkCaps}
 	}
 	c := &Client{
 		sess:  sess,
@@ -61,6 +61,16 @@ func (c *Client) Node() core.NodeInfo {
 
 // Scope 返回 hello 换来的共享范围（"all" 或 token 里的 scope）。
 func (c *Client) Scope() string { return c.scope }
+
+// HasCap 报告对端 hello.caps 是否声明某能力（例如 core.ChunkCaps）。
+func (c *Client) HasCap(name string) bool {
+	for _, cap := range c.node.Caps {
+		if cap == name {
+			return true
+		}
+	}
+	return false
+}
 
 // Close 关闭底层会话。
 func (c *Client) Close() error { return c.sess.Close() }
@@ -109,6 +119,84 @@ func (c *Client) BlobOpen(ctx context.Context, sha core.Hash, off, n int64) (io.
 		return nil, core.E(core.ErrInternal, "bad blob.open header: n=%d", hdr.N)
 	}
 	return &blobStream{st: st, guard: guard, remain: hdr.N}, nil
+}
+
+// ChunkManifest 调 x.chunk.manifest 取一页分块清单。
+func (c *Client) ChunkManifest(ctx context.Context, fileSha core.Hash, after, limit int) (core.ChunkManifestResult, error) {
+	raw, err := c.call(ctx, "x.chunk.manifest", core.ChunkManifestParams{FileSha: fileSha, After: after, Limit: limit})
+	if err != nil {
+		return core.ChunkManifestResult{}, err
+	}
+	var out core.ChunkManifestResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return core.ChunkManifestResult{}, core.E(core.ErrInternal, "bad chunk manifest response: %v", err)
+	}
+	if out.Chunks == nil {
+		out.Chunks = []core.Chunk{}
+	}
+	return out, nil
+}
+
+// FetchManifest 分页拉取完整 FileManifest（自动拼页并校验页间元数据一致）。
+func (c *Client) FetchManifest(ctx context.Context, fileSha core.Hash) (core.FileManifest, error) {
+	var fm core.FileManifest
+	after := 0
+	first := true
+	for {
+		res, err := c.ChunkManifest(ctx, fileSha, after, 0)
+		if err != nil {
+			return core.FileManifest{}, err
+		}
+		if res.FileSha != fileSha {
+			return core.FileManifest{}, core.E(core.ErrInternal, "bad chunk manifest response: file sha mismatch")
+		}
+		if first {
+			fm = core.FileManifest{
+				FileSha: fileSha, Size: res.Size, ChunkSize: res.ChunkSize,
+				ChunkCount: res.ChunkCount, Chunks: []core.Chunk{},
+			}
+			first = false
+		} else if res.Size != fm.Size || res.ChunkSize != fm.ChunkSize || res.ChunkCount != fm.ChunkCount {
+			return core.FileManifest{}, core.E(core.ErrInternal, "bad chunk manifest response: page metadata mismatch")
+		}
+		fm.Chunks = append(fm.Chunks, res.Chunks...)
+		if len(fm.Chunks) > fm.ChunkCount {
+			return core.FileManifest{}, core.E(core.ErrInternal, "bad chunk manifest response: too many chunks")
+		}
+		if res.Next <= after && res.Next < res.ChunkCount {
+			return core.FileManifest{}, core.E(core.ErrInternal, "bad chunk manifest response: next did not advance")
+		}
+		after = res.Next
+		if after >= fm.ChunkCount {
+			if len(fm.Chunks) != fm.ChunkCount {
+				return core.FileManifest{}, core.E(core.ErrInternal, "bad chunk manifest response: incomplete chunks")
+			}
+			return fm, nil
+		}
+		if len(res.Chunks) == 0 {
+			return core.FileManifest{}, core.E(core.ErrInternal, "bad chunk manifest response: empty page")
+		}
+	}
+}
+
+// OpenChunk 调 x.chunk.open 按 (fileSha, idx) 取一个 chunk 的字节流。
+func (c *Client) OpenChunk(ctx context.Context, fileSha core.Hash, idx int) (io.ReadCloser, error) {
+	st, guard, raw, err := c.begin(ctx, "x.chunk.open", core.ChunkOpenParams{FileSha: fileSha, Index: idx})
+	if err != nil {
+		return nil, err
+	}
+	var hdr core.ChunkOpenHeader
+	if err := json.Unmarshal(raw, &hdr); err != nil {
+		guard.release()
+		_ = st.Close()
+		return nil, core.E(core.ErrInternal, "bad chunk open header: %v", err)
+	}
+	if hdr.FileSha != fileSha || hdr.Index != idx || !core.ValidHash(hdr.Sha) || hdr.Size < 0 {
+		guard.release()
+		_ = st.Close()
+		return nil, core.E(core.ErrInternal, "bad chunk open header")
+	}
+	return &blobStream{st: st, guard: guard, remain: hdr.Size}, nil
 }
 
 // ---- 内部 ----

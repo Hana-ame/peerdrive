@@ -66,6 +66,10 @@ func run(args []string) int {
 		return cmdIngest(rest)
 	case "token":
 		return cmdToken(rest)
+	case "manifest":
+		return cmdManifest(rest)
+	case "segments":
+		return cmdSegments(rest)
 	case "ls":
 		return cmdLS(rest)
 	case "pull":
@@ -88,6 +92,8 @@ commands:
   id       print this node's nodeID + invite uri
   ingest   add a local file into a collection
   token    issue a share token / invite uri
+  manifest print a file's chunk manifest
+  segments print where a chunk sha appears
   ls       print a remote node's ShareSnapshot
   pull     save one entry from a remote node
 
@@ -175,8 +181,9 @@ func cmdID(args []string) int {
 }
 
 // cmdIngest 实现 `p2pdrive ingest <file> --collection NAME [--path PATH] [--copy]`。
-// 默认原地引用外部文件（零拷贝，只登记绝对路径 + size/mtime）；文件后续变更/删除会 404。
-// --copy 显式把字节复制进 CAS；--ref 仍被接受（默认 true），--ref=false 等价于 --copy。
+// 默认原地引用外部文件（零拷贝，只登记绝对路径 + size/mtime + 分块 manifest）；文件后续变更/删除会 404。
+// --copy 显式把字节按 1 MiB 分块复制进 CAS；--ref 仍被接受（默认 true），--ref=false 等价于 --copy。
+// 两种模式都会生成 manifest；空文件 chunk_count=0。
 func cmdIngest(args []string) int {
 	fs := newFlagSet("ingest")
 	storage := fs.String("storage", defaultStorage(), "storage directory")

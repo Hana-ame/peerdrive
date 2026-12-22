@@ -12,6 +12,7 @@ import (
 
 	"github.com/Hana-ame/peerdrive/api"
 	"github.com/Hana-ame/peerdrive/blob"
+	"github.com/Hana-ame/peerdrive/core"
 	"github.com/Hana-ame/peerdrive/identity"
 	"github.com/Hana-ame/peerdrive/library"
 	peernet "github.com/Hana-ame/peerdrive/net"
@@ -141,7 +142,7 @@ func runServe(ctx context.Context, f serveFlags) error {
 		NodeInfo: func() api.NodeStatus {
 			return api.NodeStatus{
 				Proto:      f.proto,
-				Caps:       []string{"sha256", "range"},
+				Caps:       []string{"sha256", "range", core.ChunkCaps},
 				Signal:     f.signal,
 				DirectAddr: link.Addr(),
 				SecretSet:  f.secret != "",

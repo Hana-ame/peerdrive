@@ -1,6 +1,6 @@
 # 线上协议 v1（wire）— 1214
 
-> 冻结契约见 `约定.md` §5；实现签名见 `docs/spec/modules.md` §1 / §7。本页 ≤1 页：帧格式 + 4 个方法。
+> 冻结契约见 `约定.md` §5；实现签名见 `docs/spec/modules.md` §1 / §7。本页 ≤1 页：帧格式 + 4 个核心方法 + MVP-1 的 `x.chunk.*` 扩展。
 > 承载：任意 `net.Stream`（quic / hy2 / classic / memnet）；**一条流一个请求**。
 
 ## 1. 帧
@@ -65,3 +65,16 @@
 - 新能力 = `x.<ns>.<method>` 扩展方法 + `hello.caps` 声明；**核心 4 个方法语义永远不变**。
 - JSON 字段只加 optional；改冻结契约 → 升 `v2`。
 - 浏览器面板走同一套 4 方法；帧经 9 字节多路复用帧（`net/mux.go` / `web/sdk/mux.js`）承载。
+
+## 4. MVP-1 分块扩展（仍是 v1，caps `chunk.v1`）
+
+`ProtocolVersion` 保持 `1`。服务端 `Store` 实现可选 `rpc.ChunkStore`（`ManifestPage` / `OpenChunk`）时，`hello` 回的 `node.caps` 在默认 `["sha256","range"]` 后追加 `"chunk.v1"`；旧 fake / 旧节点不声明该 cap，调用下面两个方法返回 `UNSUPPORTED`。`cmd/p2pdrive serve` 的 `/api/node` 也声明 `chunk.v1`。
+
+| 方法 | 入参 `p` | 成功回包 | 语义 |
+|---|---|---|---|
+| `x.chunk.manifest` | `ChunkManifestParams{fileSha, after?, limit?}` | `{"ok":true,"fileSha","size","chunkSize","chunkCount","chunks":[{"i","off","n","sha"}],"next"}` | 分页返回 manifest。先 `Library.Allows(scope, fileSha)`，否 → `NOT_FOUND`；`after` 为起始索引（缺省 0），`limit` 缺省 256、最大 1024（单帧 < `core.MaxMsg`）；`next` 为下一页起点，`next >= chunkCount` 表示结束；空文件 `chunkCount:0, chunks:[], next:0` |
+| `x.chunk.open` | `ChunkOpenParams{fileSha, idx}` | header `{"ok":true,"fileSha","idx","sha","size"}` + `size` 字节原始数据 | 先 `Library.Allows(scope, fileSha)`，否 → `NOT_FOUND`；再按 `(fileSha, idx)` 打开 chunk，`idx` 越界/缺失 → `NOT_FOUND`；header 的 `sha`/`size` 必须等于 manifest 对应 chunk；不提供按裸 `chunk_sha` 查询的入口 |
+
+- 两方法都要求先 `hello`；`x.chunk.manifest` 回包是单帧 JSON（不是流式）；`x.chunk.open` 与 `blob.open` 一样 header 后跟原始字节。
+- 旧客户端只用 4 个核心方法即可；chunked 文件对 `blob.open` 透明（节点内部按 manifest 拼 range）；旧整文件 blob 的 manifest 虚拟为单 chunk（`idx=0, off=0, n=size, sha=file_sha`）。
+- 客户端实现：`rpc.Client.ChunkManifest` / `FetchManifest`（自动分页拼完整并校验页间元数据一致）/ `OpenChunk` / `HasCap`；`transfer.ChunkFetcher` 消费 `OpenChunk`，默认并发 4、尝试上限 3。

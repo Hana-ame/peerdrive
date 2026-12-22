@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,6 +35,10 @@ func TestRunExitCodes(t *testing.T) {
 		{"ls bad uri", []string{"ls", "p2pdrive://x", "--json"}, exitError},
 		{"pull missing path", []string{"pull", "p2pdrive://x"}, exitUsage},
 		{"pull bad uri", []string{"pull", "p2pdrive://x", "colA/a.bin", "--out", filepath.Join(tmp, "out")}, exitError},
+		{"manifest missing sha", []string{"manifest"}, exitUsage},
+		{"manifest bad sha", []string{"manifest", "abc", "--storage", filepath.Join(tmp, "manifest")}, exitError},
+		{"segments missing sha", []string{"segments"}, exitUsage},
+		{"segments bad sha", []string{"segments", "abc", "--storage", filepath.Join(tmp, "segments")}, exitError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,6 +68,17 @@ func TestCoreCommands(t *testing.T) {
 	}
 	if got := run([]string{"ingest", refSrc, "--collection", "colA", "--path", "ref/ref.bin", "--ref", "--storage", storage}); got != exitOK {
 		t.Fatalf("ingest --ref exit=%d, want %d", got, exitOK)
+	}
+	sum := sha256.Sum256([]byte("hello peerdrive"))
+	fileSha := hex.EncodeToString(sum[:])
+	if got := run([]string{"manifest", fileSha, "--storage", storage}); got != exitOK {
+		t.Fatalf("manifest exit=%d, want %d", got, exitOK)
+	}
+	if got := run([]string{"manifest", fileSha, "--json", "--storage", storage}); got != exitOK {
+		t.Fatalf("manifest --json exit=%d, want %d", got, exitOK)
+	}
+	if got := run([]string{"segments", fileSha, "--storage", storage}); got != exitOK {
+		t.Fatalf("segments exit=%d, want %d", got, exitOK)
 	}
 	if got := run([]string{"token", "--storage", storage, "--scope", "colA", "--ttl", "1h", "--signal", "wss://signal.example/peerjs"}); got != exitOK {
 		t.Fatalf("token exit=%d, want %d", got, exitOK)

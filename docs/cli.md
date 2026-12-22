@@ -21,7 +21,8 @@
 - **合集名（collection）**：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，例如 `colA`、`media`、`docs-2026`。
 - **条目路径（entry path）**：合集内相对路径，使用 `/` 分隔；不能以 `/` 开头或结尾、不能含 `..`、不能含 `//`、不能含 Windows 非法字符或保留名；例如 `movies/movie.mkv`、`dir/a.txt`。
 - **sha256**：64 位小写 hex；相同内容自动去重。
-- **默认原地引用**：`ingest` 只登记文件规范绝对路径和 size/mtime，不复制进 `blobs/`；只有显式 `--copy` 才复制进 CAS。
+- **默认原地引用**：`ingest` 只登记文件规范绝对路径和 size/mtime，不复制进 `blobs/`；同时生成 `FileManifest`（1 MiB 固定分块，每块记 `{idx, off, n, chunk_sha}`，不额外复制字节）；只有显式 `--copy` 才把字节按块复制进 CAS。
+- **分块兼容**：`blob.open` / 浏览器预览 / `pull` / `ls` 的用法不变；分块信息可通过 `manifest` 与 `segments` 子命令查看。
 - **flag 位置**：flag 可以写在位置参数前或后，例如 `p2pdrive ingest a.bin --collection colA` 与 `p2pdrive ingest --collection colA a.bin` 等价（`--` 后的内容按位置参数处理）。
 - **退出码**：`0` 成功；`1` 运行错误（文件、网络、校验等）；`2` 用法错误（缺参数、非法 flag 等）。每个子命令支持 `--help`。
 
@@ -111,9 +112,9 @@ p2pdrive ingest <file> --collection NAME [--path PATH] [--copy] [--storage DIR]
 | `--ref` | 否 | `true` | 兼容旧参数：原地引用（默认行为）；`--ref=false` 等价于 `--copy` |
 | `--storage DIR` | 否 | 通用默认值 | 节点存储目录 |
 
-两种模式：
+两种模式（**都会生成分块 manifest**；分块大小固定 `core.ChunkSize = 1 MiB`，空文件 `chunk_count=0`）：
 
-- **默认（原地引用 / 零拷贝）**：流式计算 sha256，并把规范绝对路径 + size/mtime 登记进 `blob.db`，不复制文件。输出：
+- **默认（原地引用 / 零拷贝）**：单遍流式计算完整 sha256 和每块 sha256，把规范绝对路径 + size/mtime 登记进 `blob.db`，并写 `file_manifest` / `file_chunk`，不复制文件。输出：
   ```text
   ingested <collection>/<path> sha=<64hex> size=<bytes> mode=ref
   ```
@@ -122,10 +123,11 @@ p2pdrive ingest <file> --collection NAME [--path PATH] [--copy] [--storage DIR]
   - 外部文件被修改（size 或 mtime 变化）或被删除后，读取会返回 NOT_FOUND；需要重新执行 `ingest <file> ...`，生成新的 sha 并替换同路径 Entry。
   - 外部文件需要是普通文件；路径在登记时解析为规范绝对路径（会解析 symlink）。
   - 若同一内容已经存在 CAS 副本，CAS 优先；默认引用不会覆盖已有 CAS 记录。
-- **显式复制（加 `--copy`）**：流式计算 sha256 并写入 `blobs/<sha[:2]>/<sha>`（CAS），文件有独立副本。输出：
+- **显式复制（加 `--copy`）**：按 1 MiB 切块写 chunk CAS（`blobs/<chunk_sha[:2]>/<chunk_sha>`）并写 manifest；空文件不写块。输出：
   ```text
   ingested <collection>/<path> sha=<64hex> size=<bytes> mode=copy
   ```
+- 两种模式都可用 `p2pdrive manifest <file_sha>` 查看分块清单；`--copy` 的 chunk 文件数 = `chunkCount`（相同块会去重）。
 
 示例：
 
@@ -272,7 +274,68 @@ p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download
 
 ---
 
-## 7. 端点、环境变量与常见流程
+## 7. `p2pdrive manifest` —— 查看文件分块清单
+
+```bash
+p2pdrive manifest <file_sha> [--json] [--storage DIR]
+```
+
+读取本地 `blob.db` 中的 `file_manifest` / `file_chunk`，打印某个完整文件 sha256 的 1 MiB 分块清单（不联网、不需要 `serve`）。
+
+| 参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `<file_sha>` | 是 | — | 完整文件的 64 位小写 sha256（`ingest` 输出里的 `sha=`，或 `ls` 里的 entry sha） |
+| `--json` | 否 | `false` | 输出完整 `FileManifest` JSON（含 `chunks` 数组） |
+| `--storage DIR` | 否 | 通用默认值 | 节点存储目录 |
+
+普通输出：
+
+```text
+file <file_sha> size=<bytes> chunkSize=1048576 chunks=<n>
+<idx>\t<off>\t<n>\t<chunk_sha>
+...
+```
+
+- 空文件：`chunks=0`，不打印 chunk 行。
+- 外部引用文件（默认 ingest）源文件被修改/删除后会返回错误（NOT_FOUND），不会打印过期清单。
+- 旧整文件 blob 没有 manifest 行时，虚拟显示单个 chunk（`idx=0, off=0, n=size, sha=<file_sha>`）。
+- `--json` 输出的 `chunks` 字段为 `[{"i":0,"off":0,"n":1048576,"sha":"..."}, ...]`。
+
+```bash
+p2pdrive manifest <file_sha> --storage ./nodeA
+p2pdrive manifest <file_sha> --json --storage ./nodeA
+```
+
+---
+
+## 8. `p2pdrive segments` —— 按 chunk sha 反查文件片段
+
+```bash
+p2pdrive segments <chunk_sha> [--storage DIR]
+```
+
+通过 `file_chunk_sha` 索引查询某个 chunk sha 出现在哪些文件的哪些片段；纯本地只读查询，不经过网络，也没有远端 RPC 按裸 chunk sha 查询的入口（防跨 scope 探测）。
+
+| 参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `<chunk_sha>` | 是 | — | 片段 sha256（来自 `manifest` 输出第 4 列或 `--json` 的 `chunks[].sha`） |
+| `--storage DIR` | 否 | 通用默认值 | 节点存储目录 |
+
+输出每行：
+
+```text
+<file_sha>\t<idx>\t<off>\t<n>
+```
+
+例如同一块内容出现在多个文件里会输出多行；没有任何命中则正常退出（退出码 0，无输出）。非法 sha 返回退出码 1。
+
+```bash
+p2pdrive segments <chunk_sha> --storage ./nodeA
+```
+
+---
+
+## 9. 端点、环境变量与常见流程
 
 ### 环境变量
 
@@ -318,4 +381,4 @@ p2pdrive token --storage ./nodeA --scope pics --ttl 2h
 p2pdrive ingest /mnt/nas/movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv
 ```
 
-默认只把规范绝对路径 + size/mtime 写入 `blob.db`，文件留在原地，不产生副本；`--ref` 仍可写，但已是默认行为。之后 `token`、`ls`、`pull`、浏览器下载流程完全不变；服务端从原始外部路径读取字节。外部文件变更或删除后该条目会 404；重新执行同样的 `ingest` 可刷新 sha 和 Entry。如果希望节点不依赖源文件，加 `--copy` 复制进 CAS。
+默认只把规范绝对路径 + size/mtime 写入 `blob.db`，并生成分块 manifest，文件留在原地，不产生副本；`--ref` 仍可写，但已是默认行为。之后 `token`、`ls`、`pull`、浏览器下载流程完全不变；服务端从原始外部路径读取字节（`blob.open` 对 chunked 文件透明拼装）。外部文件变更或删除后该条目会 404；重新执行同样的 `ingest` 可刷新 sha、分块 manifest 和 Entry。如果希望节点不依赖源文件，加 `--copy` 按 1 MiB 分块复制进 CAS。`serve` 的 `node.caps` 会声明 `chunk.v1`；CLI `pull` 仍然走 `blob.open` 续传，分块并发下载接口 `transfer.ChunkFetcher` 已提供（供未来调度器使用）。
