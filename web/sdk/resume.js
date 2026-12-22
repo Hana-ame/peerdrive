@@ -39,9 +39,14 @@ self.onmessage = async (ev) => {
       result = { size: access.getSize() };
     } else if (msg.op === 'write') {
       const bytes = msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes);
-      const n = access.write(bytes, { at: msg.at });
+      let off = 0;
+      while (off < bytes.length) {
+        const n = access.write(off === 0 ? bytes : bytes.subarray(off), { at: msg.at + off });
+        if (!(n > 0)) throw new Error('OPFS short write');
+        off += n;
+      }
       access.flush();
-      result = { written: n, size: access.getSize() };
+      result = { written: off, size: access.getSize() };
     } else if (msg.op === 'read') {
       const buf = new Uint8Array(Math.max(0, msg.length | 0));
       const n = access.read(buf, { at: msg.at });
