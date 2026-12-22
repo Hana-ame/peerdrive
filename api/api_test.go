@@ -77,6 +77,24 @@ func (f *fakeStore) PutRef(filePath, _ string) (core.Hash, int64, error) {
 	return h, int64(len(b)), nil
 }
 
+func (f *fakeStore) Open(sha core.Hash, off, n int64) (io.ReadCloser, error) {
+	f.mu.Lock()
+	b, ok := f.blobs[sha]
+	f.mu.Unlock()
+	if !ok {
+		return nil, core.E(core.ErrNotFound, "blob not found")
+	}
+	size := int64(len(b))
+	if off < 0 || off > size {
+		return nil, core.E(core.ErrRange, "offset out of range")
+	}
+	if n <= 0 || off+n > size {
+		n = size - off
+	}
+	chunk := append([]byte(nil), b[off:off+n]...)
+	return io.NopCloser(strings.NewReader(string(chunk))), nil
+}
+
 func shaOf(s string) core.Hash {
 	sum := sha256.Sum256([]byte(s))
 	return core.Hash(hex.EncodeToString(sum[:]))
@@ -531,6 +549,174 @@ func TestPutGetDeleteCollection(t *testing.T) {
 	}
 	if env.Error.Code != core.ErrNotFound {
 		t.Fatalf("error code = %q, want NOT_FOUND", env.Error.Code)
+	}
+}
+
+func TestDownloadCollectionEntry(t *testing.T) {
+	e := newTestEnv("")
+	h := e.srv.Handler()
+	const loop = "127.0.0.1:40017"
+
+	rec := doJSON(t, h, http.MethodPost, "/api/ingest?collection=media&path=dir/hello.txt", "hello world", loop,
+		map[string]string{"Content-Type": "application/octet-stream"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ingest status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Full download: browser-facing attachment headers + exact bytes.
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/media/download?path=dir%2Fhello.txt", "", loop, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("download status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Body.String(); got != "hello world" {
+		t.Fatalf("download body = %q, want hello world", got)
+	}
+	if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") || !strings.Contains(got, "hello.txt") {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/octet-stream" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "11" {
+		t.Fatalf("Content-Length = %q, want 11", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	if got := rec.Header().Get("Accept-Ranges"); got != "bytes" {
+		t.Fatalf("Accept-Ranges = %q, want bytes", got)
+	}
+
+	// Byte range for resumable browser downloads.
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/media/download?path=dir%2Fhello.txt", "", loop,
+		map[string]string{"Range": "bytes=0-4"})
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "hello" {
+		t.Fatalf("range status = %d body = %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Range"); got != "bytes 0-4/11" {
+		t.Fatalf("Content-Range = %q", got)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/media/download?path=dir%2Fhello.txt", "", loop,
+		map[string]string{"Range": "bytes=6-"})
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "world" {
+		t.Fatalf("suffix range status = %d body = %q", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/media/download?path=dir%2Fhello.txt", "", loop,
+		map[string]string{"Range": "bytes=-5"})
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "world" {
+		t.Fatalf("tail range status = %d body = %q", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/media/download?path=dir%2Fhello.txt", "", loop,
+		map[string]string{"Range": "bytes=99-"})
+	if rec.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("bad range status = %d, want 416", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Range"); got != "bytes */11" {
+		t.Fatalf("416 Content-Range = %q", got)
+	}
+
+	// HEAD returns headers only.
+	rec = doJSON(t, h, http.MethodHead, "/api/collections/media/download?path=dir%2Fhello.txt", "", loop, nil)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("HEAD status = %d body len = %d", rec.Code, rec.Body.Len())
+	}
+	if got := rec.Header().Get("Content-Length"); got != "11" {
+		t.Fatalf("HEAD Content-Length = %q", got)
+	}
+
+	// Missing path / unknown entry / unknown collection / missing blob.
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/media/download", "", loop, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing path status = %d, want 400", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/media/download?path=nope.txt", "", loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown entry status = %d, want 404", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/nope/download?path=dir%2Fhello.txt", "", loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown collection status = %d, want 404", rec.Code)
+	}
+	if _, err := e.lib.AddEntry("broken", core.Entry{Path: "gone.bin", Sha: shaOf("gone"), Size: 4}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/collections/broken/download?path=gone.bin", "", loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing blob status = %d, want 404", rec.Code)
+	}
+
+	// Download still needs admin auth when a token is configured.
+	locked := newTestEnv("s3cret")
+	lh := locked.srv.Handler()
+	rec = doJSON(t, lh, http.MethodPost, "/api/ingest?collection=media&path=a.bin", "abc", loop,
+		map[string]string{"Content-Type": "application/octet-stream", "Authorization": "Bearer s3cret"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("locked ingest status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, lh, http.MethodGet, "/api/collections/media/download?path=a.bin", "", loop, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated download status = %d, want 401", rec.Code)
+	}
+	rec = doJSON(t, lh, http.MethodGet, "/api/collections/media/download?path=a.bin", "", loop,
+		map[string]string{"Authorization": "Bearer s3cret"})
+	if rec.Code != http.StatusOK || rec.Body.String() != "abc" {
+		t.Fatalf("authenticated download status = %d body = %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDownloadTransferDestination(t *testing.T) {
+	e := newTestEnv("")
+	h := e.srv.Handler()
+	const loop = "127.0.0.1:40018"
+
+	dst := filepath.Join(t.TempDir(), "movie.bin")
+	if err := os.WriteFile(dst, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.tm.mu.Lock()
+	e.tm.jobs["t1"] = Job{ID: "t1", Path: "media/movie.bin", Size: 10, Done: 10, State: "done", Dst: dst}
+	e.tm.jobs["t2"] = Job{ID: "t2", Path: "media/running.bin", State: "running", Dst: dst}
+	e.tm.order = append(e.tm.order, "t1", "t2")
+	e.tm.mu.Unlock()
+
+	rec := doJSON(t, h, http.MethodGet, "/api/transfers/t1/download", "", loop, nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != "0123456789" {
+		t.Fatalf("transfer download status = %d body = %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") || !strings.Contains(got, "movie.bin") {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "10" {
+		t.Fatalf("Content-Length = %q", got)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/transfers/t1/download", "", loop, map[string]string{"Range": "bytes=2-5"})
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "2345" {
+		t.Fatalf("range status = %d body = %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Range"); got != "bytes 2-5/10" {
+		t.Fatalf("Content-Range = %q", got)
+	}
+
+	rec = doJSON(t, h, http.MethodHead, "/api/transfers/t1/download", "", loop, nil)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 || rec.Header().Get("Content-Length") != "10" {
+		t.Fatalf("HEAD status = %d body = %d len = %s", rec.Code, rec.Body.Len(), rec.Header().Get("Content-Length"))
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/transfers/t2/download", "", loop, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("running transfer status = %d, want 400", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/transfers/nope/download", "", loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown transfer status = %d, want 404", rec.Code)
+	}
+	if err := os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/transfers/t1/download", "", loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing destination status = %d, want 404", rec.Code)
 	}
 }
 

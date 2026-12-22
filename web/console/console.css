@@ -196,6 +196,8 @@ textarea { resize: vertical; font-family: var(--mono); font-size: 12px; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .btn-ghost { background: transparent; }
 .btn-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, var(--line)); background: transparent; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+.btn-link { color: var(--accent); }
 
 .hint code, .footnote code {
   font-family: var(--mono);

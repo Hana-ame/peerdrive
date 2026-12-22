@@ -215,14 +215,18 @@ function renderCollections() {
   }
   colList.innerHTML = state.collections.map((c) => {
     const entries = c.entries || [];
-    const rows = entries.length ? entries.map((e) => `<tr>
+    const rows = entries.length ? entries.map((e) => {
+      const downloadURL = `/api/collections/${encodeURIComponent(c.name)}/download?path=${encodeURIComponent(e.path)}`;
+      return `<tr>
       <td class="path-cell">${esc(e.path)}</td>
       <td class="nowrap">${fmtBytes(e.size)}</td>
       <td class="sha-cell">
         <code class="mono sha-full copyable" data-copy-text="${esc(e.sha)}" title="点击复制完整 sha">${esc(e.sha)}</code>
         <button type="button" class="btn btn-ghost btn-sm" data-copy-text="${esc(e.sha)}">复制</button>
       </td>
-    </tr>`).join('') : '<tr><td colspan="3" class="empty-cell">空合集</td></tr>';
+      <td class="nowrap"><a class="btn btn-ghost btn-sm btn-link" href="${esc(downloadURL)}" download>下载</a></td>
+    </tr>`;
+    }).join('') : '<tr><td colspan="4" class="empty-cell">空合集</td></tr>';
     const updated = c.updatedAt ? ` · 更新于 ${esc(fmtTime(c.updatedAt))}` : '';
     return `<article class="card">
       <header class="card-head">
@@ -234,7 +238,7 @@ function renderCollections() {
       </header>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>路径</th><th>大小</th><th>sha256（整段显示，点击复制）</th></tr></thead>
+          <thead><tr><th>路径</th><th>大小</th><th>sha256（整段显示，点击复制）</th><th>操作</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
@@ -378,6 +382,9 @@ function jobRow(j) {
   const pct = size > 0 ? Math.min(100, Math.round((done / size) * 100)) : (j.state === 'done' ? 100 : 0);
   const active = j.state === 'queued' || j.state === 'running';
   const id = String(j.id || '');
+  const action = active
+    ? `<button type="button" class="btn btn-danger btn-sm" data-cancel="${esc(id)}">取消</button>`
+    : (j.state === 'done' ? `<a class="btn btn-ghost btn-sm btn-link" href="/api/transfers/${encodeURIComponent(id)}/download" download>下载</a>` : '');
   return `<tr>
     <td>
       <span class="state state-${esc(j.state)}">${esc(j.state)}</span>
@@ -392,7 +399,7 @@ function jobRow(j) {
       <div class="hint">${fmtBytes(done)} / ${fmtBytes(size)}</div>
     </td>
     <td class="mono small path-cell">${esc(j.dst || '')}</td>
-    <td>${active ? `<button type="button" class="btn btn-danger btn-sm" data-cancel="${esc(id)}">取消</button>` : ''}</td>
+    <td>${action}</td>
   </tr>`;
 }
 

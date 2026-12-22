@@ -96,9 +96,10 @@ p2pdrive serve --storage ./node \
 - 上传文件：浏览器流式上传到节点 CAS（显示上传进度）；
 - 登记本机文件：调用 JSON 形态的 `POST /api/ingest`，零拷贝登记外部路径（`PutRef`），不复制文件；
 - 合集列表：显示路径、大小、**完整 sha256**，点击 sha 或复制按钮可复制完整值；
+- 下载：每条目右侧的「下载」按钮走 `GET /api/collections/{name}/download?path=<entry-path>`，由浏览器原生下载（`Content-Disposition: attachment`）流式取回；支持 `HEAD` 与单段 `Range` 断点续传，读取不删除节点存储/外部引用源文件；
 - 删除合集。
 
-对应接口：`GET /api/collections`、`GET/PUT/DELETE /api/collections/{name}`、`POST /api/ingest`。详见 [api/README.md](../api/README.md) 与 [api/routes.go](../api/routes.go)。
+对应接口：`GET /api/collections`、`GET/PUT/DELETE /api/collections/{name}`、`GET /api/collections/{name}/download?path=`、`POST /api/ingest`。详见 [api/README.md](../api/README.md) 与 [api/routes.go](../api/routes.go)。
 
 ### 分享
 
@@ -111,7 +112,8 @@ p2pdrive serve --storage ./node \
 - 输入 invite URI、远端路径、本机保存目录后调用 `POST /api/transfers`；
 - 任务列表来自 `GET /api/transfers`；
 - 任务进度通过 `GET /api/events`（SSE）实时更新；
-- 进行中的任务可调用 `DELETE /api/transfers/{id}` 取消。
+- 进行中的任务可调用 `DELETE /api/transfers/{id}` 取消；
+- 已完成的任务可点「下载」走 `GET /api/transfers/{id}/download`，由浏览器原生下载流式读取本地目标文件（支持 `HEAD`/单段 `Range`，只读不删除 `dst`）。
 
 ### 节点
 
@@ -131,8 +133,10 @@ p2pdrive serve --storage ./node \
 | `/api/ingest` | POST | 是 | raw 上传或 JSON `{localPath,collection?,path?}` |
 | `/api/collections` | GET | 是 | 合集列表 |
 | `/api/collections/{name}` | GET / PUT / DELETE | 是 | 合集详情 / 覆盖 / 删除 |
+| `/api/collections/{name}/download?path=` | GET / HEAD | 是 | 条目流式下载（attachment，支持单段 Range） |
 | `/api/share/token` | POST | 是 | 签发 scope + TTL token |
 | `/api/transfers` | GET / POST | 是 | 任务列表 / 创建拉取任务 |
+| `/api/transfers/{id}/download` | GET / HEAD | 是 | 已完成任务的本地目标文件下载（attachment，支持单段 Range） |
 | `/api/transfers/{id}` | DELETE | 是 | 取消任务 |
 | `/api/events` | GET | 是 | SSE 进度事件流 |
 | `/console/` | GET | 是 | 兼容旧路径，301 到 `/` |

@@ -826,10 +826,12 @@ api/
 | POST | `/api/ingest?collection=&path=` | 原始 body（流式） | `{sha,size}`（给了 collection 则同时 `AddEntry`） |
 | POST | `/api/ingest` | `{localPath, collection?, path?}` | `{sha,size}` |
 | GET | `/api/collections` | — | `{collections:[{name, entries, updatedAt}]}` |
+| GET | `/api/collections/{name}/download?path=` | — | 条目字节流（`Content-Disposition: attachment`；支持 `HEAD` 与单段 `Range`；只读） |
 | PUT | `/api/collections/{name}` | `{entries:[{path,sha,size}]}` | `{collection}` |
 | DELETE | `/api/collections/{name}` | — | 204 |
 | POST | `/api/share/token` | `{scope, ttlSec}` | `{token, uri}` |
 | GET | `/api/transfers` | — | `{jobs:[Job]}` |
+| GET | `/api/transfers/{id}/download` | — | 已完成任务的 `dst` 文件流（attachment；支持 `HEAD` 与单段 `Range`；只读） |
 | POST | `/api/transfers` | `{uri, path, out}` | `{id}` |
 | DELETE | `/api/transfers/{id}` | — | 204 |
 | GET | `/api/events` | — | `text/event-stream`：`data: {"type":"transfer.progress","job":{...}}\n\n` |

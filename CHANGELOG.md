@@ -4,6 +4,11 @@
 
 ### Added
 
+- **本地管理台浏览器下载（branch `1214-console-download`）**：
+  - `api`：`Store` 端口增加 `Open(sha, off, n)`；新增 `GET/HEAD /api/collections/{name}/download?path=<entry-path>`，按合集条目从 `Store.Open` 流式输出（CAS / 外部 ref / chunked manifest 透明兼容），强制 `Content-Disposition: attachment` + `application/octet-stream`，带 `Content-Length`、`Accept-Ranges: bytes`，支持单段 `Range` 返回 206；只读，不删除节点存储/引用源文件。
+  - `web/console`：合集列表每条目增加「下载」按钮，走浏览器原生下载；合集表增加「操作」列；传输任务列表中已完成任务增加「下载」按钮。
+  - `api`/`web/console`：新增 `GET/HEAD /api/transfers/{id}/download`，仅 `state=done` 时读取任务 `dst` 文件流式输出（attachment + 单段 Range，只读不删除目标文件）。
+  - 测试：`api/api_test.go` 新增 `TestDownloadCollectionEntry`、`TestDownloadTransferDestination`（全量、Range、HEAD、缺失条目/合集/blob/任务、未完成任务 400、401 鉴权）。
 - **MVP-1 节点原生分块（branch `1214-chunk`，pre-release）**：
   - `core/chunk.go`：`Chunk` / `FileManifest` / `ChunkManifestParams` / `ChunkManifestResult` / `ChunkOpenParams` / `ChunkOpenHeader`，常量 `ChunkSize=1 MiB`、`ChunkCaps="chunk.v1"`、分页默认 256 / 最大 1024；`ProtocolVersion` 保持 1。
   - `blob`：`schema.sql` 新增 `file_manifest` / `file_chunk`（`chunk_sha` 索引）；`Put/PutNamed` 改为按 1 MiB 分块写 chunk CAS + manifest（blob 行每 256 块短事务）；`PutRef` 单遍流式计算完整 sha + 块 sha 并写 manifest（零拷贝）；新增 `Manifest` / `ManifestPage` / `Segments` / `OpenChunk`；`Open/Stat/Has` 透明拼装 chunked 文件，旧整文件 blob 虚拟单 chunk；ref 外部文件缺失/变更所有入口 `NOT_FOUND`（不回退 manifest）；CAS 优先清/跳过外部引用。
