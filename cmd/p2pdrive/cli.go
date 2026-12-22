@@ -84,7 +84,7 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: p2pdrive <command> [flags]
 
 commands:
-  serve    run a node: local api + rpc server + net listener
+  serve    run a node: local api + management web + rpc server + net listener
   id       print this node's nodeID + invite uri
   ingest   add a local file into a collection
   token    issue a share token / invite uri

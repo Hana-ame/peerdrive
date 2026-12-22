@@ -29,7 +29,7 @@
 
 ## 1. `p2pdrive serve` —— 启动节点
 
-启动本地 HTTP API + RPC 服务 + P2P 监听。
+启动本地 HTTP API + 管理台 + RPC 服务 + P2P 监听。
 
 ```bash
 p2pdrive serve [flags]
@@ -38,7 +38,7 @@ p2pdrive serve [flags]
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `--storage DIR` | `$P2PDRIVE_STORAGE` 或 `~/.p2pdrive` | 节点存储目录，包含 `node.key`、`blob.db`、`blobs/`、`collections/` |
-| `--api ADDR` | `$P2PDRIVE_API` 或 `127.0.0.1:7460` | 本地 HTTP API 监听地址；默认仅回环 |
+| `--api ADDR` | `$P2PDRIVE_API` 或 `127.0.0.1:7460` | 本地 HTTP API + 管理台监听地址；默认仅回环 |
 | `--signal URL` | `$P2PDRIVE_SIGNAL` 或 `wss://0.peerjs.com`（公共 PeerJS） | PeerJS 兼容的 WebSocket 信令地址；`--signal ""` 表示禁用信令，只支持直连（`quic`/`hy2`） |
 | `--proto NAME` | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议：`quic`（默认，CLI/native 推荐）、`hy2`（弱网，需配 `--bandwidth`）、`classic`（浏览器 WebRTC DataChannel 兼容） |
 | `--bandwidth N` | `0` | `hy2` 的带宽（Mbps）；`--proto hy2` 时必须 `> 0` |
@@ -50,7 +50,9 @@ p2pdrive serve [flags]
 
 补充：
 
-- API 默认在 `http://127.0.0.1:7460`；若从仓库根目录启动且存在 `web/console/index.html`，会挂载 `/console/`。
+- API 与管理台共用同一个监听地址，默认在 `http://127.0.0.1:7460`：`/api/*` 是本地 API，`/` 是管理台。若从仓库根目录启动且存在 `web/console/index.html`，管理台会挂载在 `/`；旧的 `/console/` 会重定向到 `/`。
+- 设置 `--admin-token` 后，浏览器第一次打开 `/` 会显示 admin token 登录框；登录成功后服务端下发 HttpOnly 的 `pd_admin` cookie，页面和 `/api/events` SSE 都靠 cookie 鉴权，token 不需要放进 URL。
+- 监听非回环地址（如 `0.0.0.0:7460`）时必须设置 `--admin-token`，否则 `serve` 直接拒绝启动；未设置 token 时管理台和 API 都只允许回环访问。
 - 浏览器端（`web/panel/panel.html`）只能走 `classic`，所以给浏览器供文件的节点用 `p2pdrive serve --proto classic`；CLI 互传用默认 `quic`。
 - 默认信令是公共 PeerJS（`wss://0.peerjs.com`，客户端自动拼 `/peerjs?key=peerjs...`）；信令只交换连接信息，文件数据仍走 P2P。公共云无 SLA 且与他人共享，正式使用可 `--signal` 或 `P2PDRIVE_SIGNAL` 换自建 PeerServer；隐私敏感场景可用 `--signal ""` 关闭信令（仅直连）。
 - `serve` 收到 Ctrl+C 后优雅关闭。

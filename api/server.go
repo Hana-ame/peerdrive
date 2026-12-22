@@ -115,7 +115,7 @@ type Deps struct {
 	Token      string            // admin token; "" = loopback only
 	Addr       string            // Serve listen address; "" = DefaultAddr
 	Hub        *Hub              // optional; nil → New creates one (see Server.Hub)
-	ConsoleDir string            // web/console directory; "" = /console disabled
+	ConsoleDir string            // web/console directory served at /; "" = disabled
 	Logger     *slog.Logger      // optional; nil → slog.Default()
 }
 
@@ -157,7 +157,7 @@ func New(d Deps) *Server {
 	s.deps = d
 	s.mux = http.NewServeMux()
 	s.routes()
-	s.handler = s.authMiddleware(s.mux)
+	s.handler = s.buildHandler()
 	return s
 }
 

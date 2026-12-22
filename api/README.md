@@ -1,6 +1,6 @@
 # api — 本地管理面（HTTP JSON + SSE + console 托管）
 
-职责：本机唯一管理面；`/api/*` + 可选 `/console/*` 静态；不做 WS admin，不提供下载/预览路由（未提供 → D5 的 attachment 条目对 api 不适用）。
+职责：本机唯一管理面；`/api/*` + `/` 管理台静态（`ConsoleDir` 非空时）；不做 WS admin，不提供下载/预览路由（未提供 → D5 的 attachment 条目对 api 不适用）。
 依赖：只 import `core` + 标准库。与 identity/blob/library/transfer/net+rpc 的耦合全部走 `Deps` 里的消费方端口
 （其它模块合流前 api 必须能单独过 CI；合流后由 cmd 侧 adapter 对接）。
 
@@ -10,13 +10,16 @@
   `Transfer{Save,List,Cancel,Wait}`、`Remote{Resolve}`（D3 远端链路：ParseInvite→Dial→rpc hello→ShareGet→FindEntry）
 - 事件：`Hub`（`NewHub` / `Subscribe` / `Publish`，非阻塞，满则丢）；`Deps.Hub` 或 `Server.Hub()`
 - 鉴权：`Token!=""` → `Authorization: Bearer` 或 `?token=`（常量时间比较；`?token=` 成功一次后下发 `pd_admin` cookie，
-  供 console 子资源/同源 fetch 复用）；`Token==""` → 仅回环 RemoteAddr，否则 403
+  供管理台子资源/同源 fetch 复用）；`Token==""` → 仅回环 RemoteAddr，否则 403
+- 管理台登录：管理台页面 `/` 本身不要求鉴权（这样设置 token 时浏览器能先打开登录框），登录调用 `POST /__web/login` 验证后下发 HttpOnly + SameSite=Strict 的 `pd_admin` cookie；所有 `/api/*` 仍由上面的鉴权保护
 
 ## 路由
 - `GET /api/node` · `POST /api/ingest`（raw body + `?collection=&path=`；或 `Content-Type: application/json` 的 `{localPath,collection?,path?}`）
 - `GET /api/collections` · `GET/PUT/DELETE /api/collections/{name}` · `POST /api/share/token`
 - `GET/POST /api/transfers` · `DELETE /api/transfers/{id}` · `GET /api/events`（SSE，`data: {...}\n\n` + 25s `: ping`）
-- `GET /console/`（`ConsoleDir` 非空时；静态文件同样过鉴权）
+- `GET /`（`ConsoleDir` 非空时；管理台静态页面，无需先带 token）
+- `GET /__web/session` · `POST /__web/login` `{token}` · `POST /__web/logout`（管理台登录/会话 cookie）
+- `GET /console/`（旧路径，保留兼容；经过鉴权后 301 重定向到 `/`）
 - 错误：`{"error":{"code","msg"}}`；BAD_REQUEST→400 UNAUTHORIZED→401 NOT_FOUND→404 RANGE→416 UNSUPPORTED→422 INTERNAL→500
 
 ## 接线（cmd/p2pdrive/serve.go）
@@ -35,4 +38,4 @@ api.New(api.Deps{Key: key, Gate: gate, Store: store, Lib: libAdapter{lib}, Trans
 
 ## 测试
 `go test ./api/`（只在 CI 跑）：ingest→collections→token 流程、JSON ingest、鉴权（401/403/200/cookie）、
-SSE 收一条进度、transfers 全流程 + Release 一次、非回环无 token 拒启、优雅关、console 静态托管。
+SSE 收一条进度、transfers 全流程 + Release 一次、非回环无 token 拒启、优雅关、管理台根路径静态托管 + 登录/cookie 流程。
