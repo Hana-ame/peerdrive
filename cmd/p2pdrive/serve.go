@@ -138,8 +138,9 @@ func runServe(ctx context.Context, f serveFlags) error {
 		Lib:      apiLibrary{Library: lib},
 		Transfer: apiTransfer{Manager: tm},
 		Remote: &apiPeerResolver{
-			reg:   reg,
-			proto: envDefault("P2PDRIVE_PULL_PROTO", "quic"),
+			reg:    reg,
+			proto:  envDefault("P2PDRIVE_PULL_PROTO", "quic"),
+			secret: f.secret,
 		},
 		NodeInfo: func() api.NodeStatus {
 			return api.NodeStatus{

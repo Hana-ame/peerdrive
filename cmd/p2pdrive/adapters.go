@@ -167,8 +167,9 @@ func (r *peerRegistry) OpenChunk(ctx context.Context, sha core.Hash, idx int) (i
 
 // apiPeerResolver 实现 api.PeerResolver：ParseInvite → net.Dial → rpc hello → share.get → FindEntry。
 type apiPeerResolver struct {
-	reg   *peerRegistry
-	proto string
+	reg    *peerRegistry
+	proto  string
+	secret string
 }
 
 func (r *apiPeerResolver) Resolve(ctx context.Context, uri, path string) (api.PeerEntry, error) {
@@ -184,6 +185,7 @@ func (r *apiPeerResolver) Resolve(ctx context.Context, uri, path string) (api.Pe
 		PeerID: randomPeerID(),
 		Proto:  proto,
 		Signal: inv.Signal,
+		Secret: r.secret,
 	})
 	if err != nil {
 		return api.PeerEntry{}, err

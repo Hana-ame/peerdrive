@@ -135,8 +135,8 @@ L0 内核     core
 - 文件：`main.go`、`cli.go`、`serve.go`、`remote.go`、`chunk.go`、`adapters.go`、`cli_test.go`。
 - 子命令：`serve / id / ingest / token / manifest / segments / ls / pull`；全部 flag 与默认值见 `docs/cli.md`。
 - `serve` 接线：`identity.LoadOrCreateKey` → `NewGate` → `blob.Open` → `library.Open` → `transfer.NewManager`（`LocalSource` + `peerRegistry`、`ChunkProviders: [peerRegistry]`）→ `net.New`（`Authorize: gate.CheckOffer`）→ `rpc.NewServer`（`rpcStore` 适配 `Store` + `ManifestPage/OpenChunk`）→ `api.New`（`ConsoleFS: console.FS`）；启动 `link.Start/Accept`、`apiSrv.Serve`。`NodeInfo` caps 固定 `["sha256","range","chunk.v1"]`。
-- `ls` / `pull`：`dialInvite` = `ParseInvite` → `net.New` → `link.Dial`（20s 超时）→ `rpc.Dial(token)`；`pull` 在 `HasCap("chunk.v1")` 时注入 `opts.ChunkProviders = []{cl}`，落盘经 `library.SafeDest(*out, entryPath)` 保留 `<collection>/<entrypath>`。
-- 端口适配（`adapters.go`）：`rpcStore`、`rpcGate`、`apiLibrary`、`apiTransfer`、`peerRegistry`（实现 `transfer.Source`、`transfer.ChunkProvider`，按 blob sha 索引在途 `rpc.Client`，`FetchManifest` 先检查对端 `HasCap("chunk.v1")`）、`apiPeerResolver`（`P2PDRIVE_PULL_PROTO` 默认 `quic`）。
+- `ls` / `pull`：`dialInvite` = `ParseInvite` → `net.New`（`Config.Secret` 来自 `--secret` / `P2PDRIVE_SECRET`）→ `link.Dial`（20s 超时）→ `rpc.Dial(token)`；`pull` 在 `HasCap("chunk.v1")` 时注入 `opts.ChunkProviders = []{cl}`，落盘经 `library.SafeDest(*out, entryPath)` 保留 `<collection>/<entrypath>`。
+- 端口适配（`adapters.go`）：`rpcStore`、`rpcGate`、`apiLibrary`、`apiTransfer`、`peerRegistry`（实现 `transfer.Source`、`transfer.ChunkProvider`，按 blob sha 索引在途 `rpc.Client`，`FetchManifest` 先检查对端 `HasCap("chunk.v1")`）、`apiPeerResolver`（`P2PDRIVE_PULL_PROTO` 默认 `quic`，`secret` 取自 `serve --secret` 并传给出站 `net.Config`）。
 - 退出码：0 成功、1 运行错、2 用法错。
 
 ## 11. 一次 `pull` 的完整调用链

@@ -47,7 +47,7 @@ p2pdrive serve [flags]
 | `--bandwidth N` | `0` | `hy2` 的带宽（Mbps）；`--proto hy2` 时必须 `> 0` |
 | `--listen ADDR` | `:0` | `quic`/`hy2` 的直连 UDP 监听地址；`classic` 不使用直连监听 |
 | `--max-peers N` | `16` | 最大并发 peer 会话数 |
-| `--secret S` | `$P2PDRIVE_SECRET` 或空 | 节点级 PSK；设置后 `quic`/`hy2` 对端需使用相同 secret。当前 CLI `ls`/`pull` 没有 `--secret` 参数，跨节点 CLI 连接建议默认留空，用 share token 做准入 |
+| `--secret S` | `$P2PDRIVE_SECRET` 或空 | 节点级 PSK；设置后 `quic`/`hy2` 对端需使用相同 secret。`ls`/`pull` 同名参数与之对应，连接启用 PSK 的节点时需提供相同值 |
 | `--admin-token T` | `$P2PDRIVE_ADMIN_TOKEN` 或空 | 本地 API 管理员 token；为空时仅允许回环访问，API 监听非回环地址必须设置 |
 | `--stun LIST` | 空 | 逗号分隔的 STUN URI 列表（`stun:host:port`，例如 `stun:stun.example.com:3478`）；空使用内置公共 STUN 列表；格式非法的条目会被忽略。当前 ICE 仅配置 STUN，没有 TURN 中转支持 |
 
@@ -200,7 +200,7 @@ p2pdrive token --storage ./nodeA --scope all --ttl 0
 ## 5. `p2pdrive ls` —— 查看远端共享清单
 
 ```bash
-p2pdrive ls <invite-uri> [--json] [--proto quic|hy2|classic] [--signal URL]
+p2pdrive ls <invite-uri> [--json] [--proto quic|hy2|classic] [--signal URL] [--secret S]
 ```
 
 连上远端节点，打印当前 token scope 对应的 `ShareSnapshot`。
@@ -211,6 +211,7 @@ p2pdrive ls <invite-uri> [--json] [--proto quic|hy2|classic] [--signal URL]
 | `--json` | 否 | `false` | 输出 `{"snapshot": {...}}` 格式的 JSON |
 | `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议；必须与服务端一致（浏览器兼容服务端用 `classic`） |
 | `--signal URL` | 否 | 空 | 覆盖邀请 URI 中的 `s` 信令地址 |
+| `--secret S` | 否 | `$P2PDRIVE_SECRET` 或空 | 节点级 PSK；连接启用 `--secret` 的 `quic` / `hy2` 节点时需与对端一致；`classic` 不使用该密钥 |
 
 人类可读输出每行：
 
@@ -247,7 +248,7 @@ p2pdrive ls 'p2pdrive://...' --signal wss://other-broker.example/peerjs
 ## 6. `p2pdrive pull` —— 拉取条目并保存
 
 ```bash
-p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|classic] [--signal URL]
+p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|classic] [--signal URL] [--secret S]
 ```
 
 根据邀请 URI 从远端拉取一个条目，做 `.part` 断点续传、整文件 sha256 校验和原子改名。
@@ -259,6 +260,7 @@ p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|cl
 | `--out DIR` | 否 | `.` | 落盘目录；实际文件保存到 `<out>/<collection>/<entry.Path>`，与显示的条目路径一致，例如 `--out ./dl` 保存 `media/movies/movie.mkv` 到 `./dl/media/movies/movie.mkv` |
 | `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议，需与服务端一致 |
 | `--signal URL` | 否 | 空 | 覆盖邀请 URI 中的 `s` 信令地址 |
+| `--secret S` | 否 | `$P2PDRIVE_SECRET` 或空 | 节点级 PSK；连接启用 `--secret` 的 `quic` / `hy2` 节点时需与对端一致；`classic` 不使用该密钥 |
 
 行为：
 
@@ -352,7 +354,7 @@ p2pdrive segments <chunk_sha> --storage ./nodeA
 | `P2PDRIVE_API` | `serve` | 默认 API 监听地址 |
 | `P2PDRIVE_SIGNAL` | `serve/token/id` | 覆盖默认信令地址（默认 `wss://0.peerjs.com`，公共 PeerJS） |
 | `P2PDRIVE_PROTO` | `serve/ls/pull` | 默认传输协议 |
-| `P2PDRIVE_SECRET` | `serve` | 节点级 PSK |
+| `P2PDRIVE_SECRET` | `serve/ls/pull` | 节点级 PSK |
 | `P2PDRIVE_ADMIN_TOKEN` | `serve` | API 管理员 token |
 | `P2PDRIVE_PULL_PROTO` | `serve` | API `/api/transfers` 远端拉取默认协议（默认 `quic`） |
 

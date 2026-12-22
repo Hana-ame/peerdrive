@@ -34,7 +34,7 @@ func (r *remoteConn) Close() {
 }
 
 // dialInvite 走真实远端链路：ParseInvite → net.Dial（真实信令/直连）→ rpc hello。
-func dialInvite(ctx context.Context, uri, proto, signalOverride string) (*remoteConn, identity.Invite, error) {
+func dialInvite(ctx context.Context, uri, proto, signalOverride, secret string) (*remoteConn, identity.Invite, error) {
 	inv, err := identity.ParseInvite(uri)
 	if err != nil {
 		return nil, identity.Invite{}, err
@@ -43,6 +43,7 @@ func dialInvite(ctx context.Context, uri, proto, signalOverride string) (*remote
 		PeerID: randomPeerID(),
 		Proto:  proto,
 		Signal: inv.Signal,
+		Secret: secret,
 	})
 	if err != nil {
 		return nil, inv, err
@@ -76,16 +77,17 @@ func cmdLS(args []string) int {
 	jsonOut := fs.Bool("json", false, "print the ShareSnapshot JSON")
 	proto := fs.String("proto", envDefault("P2PDRIVE_PROTO", "quic"), "transport: quic|hy2|classic")
 	signal := fs.String("signal", "", "override the signaling URL from the invite")
+	secret := fs.String("secret", envDefault("P2PDRIVE_SECRET", ""), "node PSK (needed when the remote uses --secret for quic/hy2)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: p2pdrive ls <invite-uri> [--json] [--proto quic|hy2|classic] [--signal URL]")
+		fmt.Fprintln(os.Stderr, "usage: p2pdrive ls <invite-uri> [--json] [--proto quic|hy2|classic] [--signal URL] [--secret S]")
 		return exitUsage
 	}
 	ctx, stop := ossignal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	conn, _, err := dialInvite(ctx, fs.Arg(0), *proto, *signal)
+	conn, _, err := dialInvite(ctx, fs.Arg(0), *proto, *signal, *secret)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "p2pdrive ls: %v\n", err)
 		return exitError
@@ -122,16 +124,17 @@ func cmdPull(args []string) int {
 	out := fs.String("out", ".", "output directory")
 	proto := fs.String("proto", envDefault("P2PDRIVE_PROTO", "quic"), "transport: quic|hy2|classic")
 	signal := fs.String("signal", "", "override the signaling URL from the invite")
+	secret := fs.String("secret", envDefault("P2PDRIVE_SECRET", ""), "node PSK (needed when the remote uses --secret for quic/hy2)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() != 2 {
-		fmt.Fprintln(os.Stderr, "usage: p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic] [--signal URL]")
+		fmt.Fprintln(os.Stderr, "usage: p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic] [--signal URL] [--secret S]")
 		return exitUsage
 	}
 	ctx, stop := ossignal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	conn, _, err := dialInvite(ctx, fs.Arg(0), *proto, *signal)
+	conn, _, err := dialInvite(ctx, fs.Arg(0), *proto, *signal, *secret)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
 		return exitError
