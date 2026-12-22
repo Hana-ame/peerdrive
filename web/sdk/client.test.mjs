@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto'
 import { connect, findEntry } from './index.js'
 import { FRAME, FrameDecoder, encodeFrame, EMPTY_BYTES, concatBytes } from './mux.js'
 import { encodeMsg } from './rpc.js'
+import { fakeSaveEnv } from './resume_test_helpers.mjs'
+import { resumeBitmapPrefix } from './resume.js'
 
 const NODE = '0123456789abcdef0123456789abcdef'
 const TOKEN = 'v1.tok.sig'
@@ -671,5 +673,48 @@ describe('client/connect 全链路（伪服务端）', () => {
     assert.deepEqual(got, CONTENT)
     assert.ok(h.requests.some((r) => r.m === 'blob.open'))
     client.close()
+  })
+
+  it('P1b：重新连接后从 OPFS .part 续传 chunk.v1，不重复拉已完成块并校验落盘', async () => {
+    const { env, saved, opfs } = fakeSaveEnv()
+    const h1 = makeHarness({
+      chunkCaps: true,
+      override: (req, ctx) => {
+        if (req.m === 'x.chunk.open' && req.p.idx === 2) {
+          ctx.respond(encodeMsg({ ok: false, code: 'NOT_FOUND', msg: 'simulated refresh interruption' }))
+          return true
+        }
+        return false
+      },
+    })
+    const c1 = await connect(URI, { WebSocket: h1.WebSocketImpl, RTCPeerConnection: h1.RTCPeerConnectionImpl, env })
+    await assert.rejects(() => c1.save('col/dir/a.bin', { name: 'resume.bin' }), (e) => e.code === 'NOT_FOUND')
+    c1.close()
+    assert.equal(saved.length, 0)
+    assert.equal(opfs.files.size, 1)
+
+    const h2 = makeHarness({ chunkCaps: true })
+    const c2 = await connect(URI, { WebSocket: h2.WebSocketImpl, RTCPeerConnection: h2.RTCPeerConnectionImpl, env })
+    const tasks = await c2.listResumeTasks()
+    assert.equal(tasks.length, 1)
+    assert.equal(tasks[0].nextIndex, 2)
+    assert.equal(tasks[0].done, 64)
+    assert.equal(resumeBitmapPrefix(tasks[0].bitmap, tasks[0].chunkCount), 2)
+
+    const progress = []
+    const res = await c2.save('col/dir/a.bin', { name: 'resume.bin', onProgress: (p) => progress.push(p) })
+    assert.deepEqual(res, { bytes: CONTENT.length, shaOk: true })
+    const idxs = h2.requests.filter((r) => r.m === 'x.chunk.open').map((r) => r.p.idx)
+    assert.deepEqual(idxs, [2, 3])
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].name, 'resume.bin')
+    assert.equal(saved[0].closed, true)
+    assert.deepEqual(cat(...saved[0].chunks), CONTENT)
+    assert.ok(progress.some((p) => p.phase === 'download' && p.resumed === true && p.done === 64))
+    assert.ok(progress.some((p) => p.phase === 'export'))
+    assert.ok(progress.some((p) => p.phase === 'done' && p.shaOk === true))
+    assert.equal((await c2.listResumeTasks()).length, 0)
+    assert.equal(opfs.files.size, 0)
+    c2.close()
   })
 })

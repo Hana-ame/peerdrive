@@ -15,6 +15,7 @@ export const SDK_ORDER = [
   'signal.js',
   'rtc.js',
   'save.js',
+  'resume.js',
   'index.js',
 ]
 export const BEGIN_MARK = '// ==== sdk:begin ===='

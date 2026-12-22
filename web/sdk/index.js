@@ -9,11 +9,13 @@ import { RpcClient, CHUNK_CAP } from './rpc.js'
 import { SdkError, ERR } from './errors.js'
 import { Sha256 } from './sha256.js'
 import { saveStream } from './save.js'
+import { canUsePersistentResume, discardResumeTask as discardStoredResumeTask, inviteKeyFor, listResumeTasks as listStoredResumeTasks, resumeEnv, saveWithOpfsResume } from './resume.js'
 
 export { parseInvite, SdkError, buildSignalUrl, Mux, RpcClient, CHUNK_CAP }
 export { ctlHandshake, CTL_LABEL, CTL_INIT } from './rtc.js'
 export { Sha256, sha256Hex } from './sha256.js'
 export { saveStream } from './save.js'
+export { canUsePersistentResume, resumeBitmapGet, resumeBitmapNew, resumeBitmapPrefix, resumeBitmapSet, resumePartName, resumeTaskId, saveWithOpfsResume } from './resume.js'
 
 function baseName(p) {
   const s = String(p || '')
@@ -407,6 +409,7 @@ export class ChunkBodyReader {
 class Client {
   constructor({ invite, rpc, mux, conn, signaling, opts, emit, peerId }) {
     this.invite = invite
+    this.inviteKey = (opts && opts.inviteKey) || inviteKeyFor(invite)
     this.rpc = rpc
     this.mux = mux
     this.conn = conn
@@ -549,11 +552,13 @@ class Client {
   async _openBody(e, opts = {}) {
     const off = Number(opts.off) || 0
     if (off === 0 && this.supportsChunks) {
-      let manifest = null
-      try {
-        manifest = await this.rpc.fetchChunkManifest(e.sha)
-      } catch (err) {
-        if (!err || err.code !== ERR.UNSUPPORTED) throw err
+      let manifest = opts.manifest || null
+      if (!manifest) {
+        try {
+          manifest = await this.rpc.fetchChunkManifest(e.sha)
+        } catch (err) {
+          if (!err || err.code !== ERR.UNSUPPORTED) throw err
+        }
       }
       if (manifest) {
         if (manifest.size !== e.size) {
@@ -564,6 +569,7 @@ class Client {
           retryBaseMs: this._opts.chunkRetryBaseMs,
           idleTimeoutMs: this._opts.chunkIdleTimeoutMs,
         }
+        if (opts.startIndex !== undefined) chunkOpts.startIndex = opts.startIndex
         return { body: new ChunkBodyReader(this.rpc, manifest, chunkOpts), mode: 'chunk', manifest }
       }
     }
@@ -624,15 +630,22 @@ class Client {
    * entry.sha/size 未变，再构造新 reader 从断点继续。saveStream 本身看不到断线，
    * 因此 FSA 的 writable 不会被 abort，增量 Sha256 也自然保持。
    */
-  _resumableBody(e, mode, initialBody, manifest, saveOpts, meta, via, onP) {
+  _resumableBody(e, mode, initialBody, manifest, saveOpts, meta, via, onP, start = null) {
     const chunkOpts = this._chunkOpts()
     const reconnectEnabled = saveOpts.reconnect !== false && this._opts.reconnect !== false
     const rawMax = Number(saveOpts.reconnectAttempts ?? this._opts.reconnectAttempts)
     const maxReconnects = Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 3
     let chunkReader = mode === 'chunk' ? initialBody : null
     let blobBody = mode === 'blob' ? initialBody : null
-    let nextIdx = 0
-    let bytesRead = 0
+    const chunkTotal = manifest && Array.isArray(manifest.chunks) ? manifest.chunks.length : 0
+    const rawStartIdx = start && Number(start.nextIndex)
+    let nextIdx = mode === 'chunk' && Number.isFinite(rawStartIdx) && rawStartIdx >= 0
+      ? Math.min(chunkTotal, Math.floor(rawStartIdx))
+      : 0
+    const rawStartBytes = start && Number(start.bytesRead)
+    let bytesRead = mode === 'blob' && Number.isFinite(rawStartBytes) && rawStartBytes >= 0
+      ? Math.floor(rawStartBytes)
+      : 0
     let reconnectsUsed = 0
     let closed = false
     const resumeOffset = () => {
@@ -725,11 +738,12 @@ class Client {
         closed = true
         closeCurrent()
       },
+      checkpoint: () => ({ mode, nextIndex: nextIdx, bytesRead, done: resumeOffset() }),
     }
     return reader
   }
 
-  /** save(path, {name?, onProgress?}) -> Promise<{bytes, shaOk:true}>；sha/size 不符 reject ERR_SHA_MISMATCH。 */
+  /** save(path, {name?, onProgress?, resume?}) -> Promise<{bytes, shaOk:true}>；sha/size 不符 reject ERR_SHA_MISMATCH。 */
   async save(path, opts = {}) {
     const e = await this._resolve(path)
     const fileName = opts.name || baseName(e.path)
@@ -741,6 +755,30 @@ class Client {
         } catch {}
       }
       this._emit(q)
+    }
+    const resumeOpts = resumeEnv(this._opts.env)
+    if (opts.resume !== false && canUsePersistentResume(resumeOpts)) {
+      try {
+        const res = await saveWithOpfsResume({
+          env: resumeOpts,
+          inviteKey: this.inviteKey,
+          collection: e.collection,
+          entry: e,
+          name: fileName,
+          meta,
+          onProgress: onP,
+          openBody: (startOpts) => this._openBody(e, startOpts || {}),
+          makeResumable: (body, mode, manifest, start) => {
+            const via = mode === 'chunk' && manifest
+              ? { mode, chunkCount: manifest.chunkCount, chunkSize: manifest.chunkSize }
+              : { mode }
+            return this._resumableBody(e, mode, body, manifest, opts, meta, via, onP, start)
+          },
+        })
+        return { bytes: res.bytes, shaOk: true }
+      } catch (err) {
+        if (!(err && err.fallback === true)) throw err
+      }
     }
     const { body, mode, manifest } = await this._openBody(e, { off: 0 })
     const via = mode === 'chunk'
@@ -764,6 +802,16 @@ class Client {
         resumable.close()
       } catch {}
     }
+  }
+
+  /** listResumeTasks() -> Promise<resume task[]>：当前 invite 下持久化未完成的下载。 */
+  async listResumeTasks() {
+    return listStoredResumeTasks(resumeEnv(this._opts.env), this.inviteKey)
+  }
+
+  /** discardResumeTask(task) -> Promise<void>：删除对应 OPFS .part 与 IndexedDB 记录。 */
+  async discardResumeTask(task) {
+    return discardStoredResumeTask(resumeEnv(this._opts.env), task)
   }
 
   async ping() {
