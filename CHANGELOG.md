@@ -19,6 +19,7 @@
 - `docs/cli.md`：补充 `ingest` / `token` 概念说明，以及 `serve` / `id` / `ingest` / `token` / `ls` / `pull` 全部子命令与参数教程。
 - Web Console 内联预览：图片 / 视频 / 文本条目支持“预览”弹层；通过 `blob.open` 流读取，完整读取时校验 sha256 后用 `Blob URL` 显示图片/视频或在 `<pre>` 显示文本；文本超过 2 MiB 仅显示前缀，图片/视频超过 128 MiB / 1 GiB 时提示下载后查看；关闭预览会取消流并 revoke Blob URL。
 - Web Console 文件列表直接显示完整 `sha256`，点击 sha 文字即可复制完整值，去掉单独的“复制 sha”按钮。
+- Web SDK / GitHub Pages 控制台支持 `chunk.v1`：`web/sdk/rpc.js` 新增 `chunkManifest` / `fetchChunkManifest`（分页 + 元数据/索引/总大小校验）/ `openChunk`，默认 hello caps 增加 `chunk.v1`；`Client.open(off=0)` / `save` 在节点声明 `chunk.v1` 时走 manifest + `x.chunk.open` 逐块校验 sha256（`ChunkBodyReader`），`off>0`、旧节点或 `UNSUPPORTED` 自动回退 `blob.open`；进度事件带 `mode/chunkCount/chunkSize`。Pages 控制台节点条显示 `chunk.v1` 标记、传输记录显示分块数量、预览状态标注分块读取；`web/panel/panel.html` 与 `web/console-pages/index.html` 内联 SDK 已重建。
 
 ### Changed
 
