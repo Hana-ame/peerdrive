@@ -57,6 +57,7 @@ scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
 - `docs/spec/wire.md`：线上协议 v1
 - `docs/spec/data-model.md`：数据模型
 - `docs/spec/security.md`：安全模型与硬测试
+- `docs/cli.md`：CLI 概念（ingest / share / token）与全部子命令、参数教程
 - `CHANGELOG.md`：版本与发布说明
 
 ## 当前状态（v0.1.0-mvp0）

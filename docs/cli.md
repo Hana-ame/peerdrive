@@ -1,0 +1,356 @@
+# p2pdrive CLI 用法与参数教程
+
+> 对应 `cmd/p2pdrive`（分支 `1214`）。二进制构建：`go build -o p2pdrive ./cmd/p2pdrive`。
+
+## 0. 先理解 3 个核心概念
+
+| 命令 | 含义 | 改的是什么 |
+|---|---|---|
+| `ingest` | **把本地文件放进某个合集（collection）**，建立 `文件路径 → sha256` 的条目 | 本地 `blob.db` + `collections/<合集>.json` |
+| `share` | **设置/查看本节点默认共享哪些合集或子目录** | 本地 `share.json` |
+| `token` | **签发一张带 scope 和有效期的访问令牌，并生成邀请 URI** | 无持久化改动；用 `node.key` 签名生成 token |
+
+简单记：
+
+- **ingest = 入库**：文件进入本地 storage，才能被分享。
+- **share = 设货架**：决定节点默认对外展示的共享范围（`/api/node`、console/panel 等使用）。
+- **token = 发门票**：生成 `p2pdrive://...` 邀请链接，链接里的 token 决定远端能看哪个 scope、到什么时候过期。
+- `share` 和 `token` 通常配合使用（先 `share set`，再 `token --scope`），但 `token` 的 scope 是独立的访问范围；只发某个子目录 token 时，远端只能看到该 scope。
+- `serve` 才真正启动网络监听；`ingest` / `share` / `token` / `id` 都是本地操作，不需要 `serve` 在运行。
+
+### 通用约定
+
+- **storage 目录**：`--storage DIR`，默认 `$P2PDRIVE_STORAGE`，再默认 `~/.p2pdrive`。
+- **合集名（collection）**：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，例如 `colA`、`media`、`docs-2026`。
+- **条目路径（entry path）**：合集内相对路径，使用 `/` 分隔；不能以 `/` 开头或结尾、不能含 `..`、不能含 `//`、不能含 Windows 非法字符或保留名；例如 `movies/movie.mkv`、`dir/a.txt`。
+- **sha256**：64 位小写 hex；相同内容自动去重。
+- **外部引用**：`ingest --ref` 只登记外部文件绝对路径和 size/mtime，不复制进 `blobs/`。
+- **flag 位置**：flag 可以写在位置参数前或后，例如 `p2pdrive ingest a.bin --collection colA` 与 `p2pdrive ingest --collection colA a.bin` 等价（`--` 后的内容按位置参数处理）。
+- **退出码**：`0` 成功；`1` 运行错误（文件、网络、校验等）；`2` 用法错误（缺参数、非法 flag 等）。每个子命令支持 `--help`。
+
+---
+
+## 1. `p2pdrive serve` —— 启动节点
+
+启动本地 HTTP API + RPC 服务 + P2P 监听。
+
+```bash
+p2pdrive serve [flags]
+```
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--storage DIR` | `$P2PDRIVE_STORAGE` 或 `~/.p2pdrive` | 节点存储目录，包含 `node.key`、`blob.db`、`blobs/`、`collections/`、`share.json` |
+| `--api ADDR` | `$P2PDRIVE_API` 或 `127.0.0.1:7460` | 本地 HTTP API 监听地址；默认仅回环 |
+| `--signal URL` | `$P2PDRIVE_SIGNAL` 或空 | PeerJS 兼容的 WebSocket 信令地址；空表示只支持直连（`quic`/`hy2`） |
+| `--proto NAME` | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议：`quic`（默认，CLI/native 推荐）、`hy2`（弱网，需配 `--bandwidth`）、`classic`（浏览器 WebRTC DataChannel 兼容） |
+| `--bandwidth N` | `0` | `hy2` 的带宽（Mbps）；`--proto hy2` 时必须 `> 0` |
+| `--listen ADDR` | `:0` | `quic`/`hy2` 的直连 UDP 监听地址；`classic` 不使用直连监听 |
+| `--max-peers N` | `16` | 最大并发 peer 会话数 |
+| `--secret S` | `$P2PDRIVE_SECRET` 或空 | 节点级 PSK；设置后 `quic`/`hy2` 对端需使用相同 secret。当前 CLI `ls`/`pull` 没有 `--secret` 参数，跨节点 CLI 连接建议默认留空，用 share token 做准入 |
+| `--admin-token T` | `$P2PDRIVE_ADMIN_TOKEN` 或空 | 本地 API 管理员 token；为空时仅允许回环访问，API 监听非回环地址必须设置 |
+| `--stun LIST` | 空 | 逗号分隔的 STUN `host:port` 列表；空使用内置公共 STUN 列表 |
+
+补充：
+
+- API 默认在 `http://127.0.0.1:7460`；若从仓库根目录启动且存在 `web/console/index.html`，会挂载 `/console/`。
+- 浏览器端（`web/panel/panel.html`）只能走 `classic`，所以给浏览器供文件的节点用 `p2pdrive serve --proto classic`；CLI 互传用默认 `quic`。
+- `serve` 收到 Ctrl+C 后优雅关闭。
+- API 的 `P2PDRIVE_PULL_PROTO` 环境变量可选，用于 `/api/transfers` 远端拉取默认协议（默认 `quic`）。
+
+```bash
+# CLI 互传（quic）
+p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto quic
+
+# 浏览器客户端（classic）
+p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto classic --api 127.0.0.1:7460
+
+# 弱网 hy2（显式指定带宽）
+p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto hy2 --bandwidth 50
+
+# 非回环 API（必须带 admin token）
+p2pdrive serve --storage ./nodeA --api 0.0.0.0:7460 --admin-token 'change-me'
+```
+
+---
+
+## 2. `p2pdrive id` —— 查看节点身份
+
+```bash
+p2pdrive id [--storage DIR]
+```
+
+- 首次运行会在 `<storage>/node.key` 创建 Ed25519 节点密钥。
+- 输出 `nodeID` 和一个不带 token 的邀请 URI；`s` 参数取自 `$P2PDRIVE_SIGNAL`（也可以不设，输出不含 `s`）。
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--storage DIR` | `$P2PDRIVE_STORAGE` 或 `~/.p2pdrive` | 节点存储目录 |
+
+```bash
+p2pdrive id --storage ./nodeA
+# nodeID: <32hex>
+# invite: p2pdrive://<nodeID>?s=wss://...
+```
+
+---
+
+## 3. `p2pdrive ingest` —— 文件入库
+
+```bash
+p2pdrive ingest <file> --collection NAME [--path PATH] [--ref] [--storage DIR]
+```
+
+把本地文件加入合集；合集不存在会自动创建；同合集同 `--path` 再次 ingest 会替换对应条目。
+
+| 参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `<file>` | 是 | — | 本地文件路径，必须存在且为普通文件 |
+| `--collection NAME` | 是 | — | 目标合集名，满足 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` |
+| `--path PATH` | 否 | `<file>` 的 basename | 合集内条目路径，例如 `movies/movie.mkv`；需通过路径安全校验 |
+| `--ref` | 否 | `false` | 外部引用模式：不复制文件，只登记绝对路径 + size/mtime；零拷贝 |
+| `--storage DIR` | 否 | 通用默认值 | 节点存储目录 |
+
+两种模式：
+
+- **默认（不加 `--ref`）**：流式计算 sha256 并写入 `blobs/<sha[:2]>/<sha>`（CAS），文件有独立副本。输出：
+  ```text
+  ingested <collection>/<path> sha=<64hex> size=<bytes>
+  ```
+- **外部引用（加 `--ref`）**：只计算 sha256 并把规范绝对路径登记进 `blob.db`，不复制文件。输出：
+  ```text
+  ingested <collection>/<path> sha=<64hex> size=<bytes> mode=ref
+  ```
+  外部文件规则：
+  - 只有执行过 `--ref` 并成功写入 `blob.db` 的文件才能通过 `Open` / `Stat` / `Has` 访问；未登记的外部路径不会暴露，按 NOT_FOUND（404）处理。
+  - 外部文件被修改（size 或 mtime 变化）或被删除后，读取会返回 NOT_FOUND；需要重新执行 `ingest --ref`，生成新的 sha 并替换同路径 Entry。
+  - 外部文件需要是普通文件；路径在登记时解析为规范绝对路径（会解析 symlink）。
+  - 若同一内容已经存在 CAS 副本，CAS 优先；`--ref` 不会覆盖已有 CAS 记录。
+
+示例：
+
+```bash
+# 普通入库（复制进 CAS）
+p2pdrive ingest ./movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv
+# ingested media/movies/movie.mkv sha=... size=...
+
+# 外部引用（零拷贝，常见于 NAS 大文件）
+p2pdrive ingest /mnt/nas/movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv --ref
+# ingested media/movies/movie.mkv sha=... size=... mode=ref
+
+# 不写 --path，默认使用文件名（a.txt）
+p2pdrive ingest ./a.txt --storage ./nodeA --collection docs
+```
+
+注意：`--collection` 名和 `--path` 会在计算哈希前校验，避免大文件算完才发现参数非法。
+
+---
+
+## 4. `p2pdrive share` —— 设置默认共享范围
+
+```bash
+p2pdrive share set  [--storage DIR] <root>...
+p2pdrive share show [--storage DIR]
+```
+
+`share` 管理节点的共享范围（写入 `<storage>/share.json`）。每个 root 是一个 scope 字符串：
+
+- `col`：整个合集，例如 `media`
+- `col/prefix`：合集内某个路径前缀，按路径边界匹配；`dir` 命中 `dir`、`dir/x`，不命中 `dir2`
+
+| 子命令 | 说明 |
+|---|---|
+| `set` | 覆盖式设置 roots；至少传一个 root；root 对应的合集必须已存在；重复 root 会去重；`col/prefix` 的 prefix 需通过路径校验 |
+| `show` | 打印当前 roots，例如 `roots: media, docs/2026` |
+
+行为说明：
+
+- 多个 root 指向同一合集时取并集、按路径去重；空合集不会出现在 `Snapshot` 中。
+- `share set` 是覆盖式：会替换原有 roots；校验失败时不会改动原值。
+- 当前 CLI 的 `share set` 至少需要一个 root；不能通过它清空为无共享。
+- `share` 只修改本地 `share.json`，不需要 `serve` 在运行。
+
+```bash
+p2pdrive share set --storage ./nodeA media             # 共享整个 media 合集
+p2pdrive share set --storage ./nodeA media/movies docs # 多个 root
+p2pdrive share show --storage ./nodeA
+# roots: media/movies, docs
+```
+
+---
+
+## 5. `p2pdrive token` —— 签发 share token 和邀请 URI
+
+```bash
+p2pdrive token --scope <scope> [--ttl DURATION] [--signal URL] [--storage DIR]
+```
+
+用 `<storage>/node.key` 签发自包含 HMAC token，并输出 token 和 `p2pdrive://` 邀请链接。
+
+| 参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `--scope SCOPE` | 是 | — | 远程可见范围：`col`、`col/prefix` 或 `all`；例如 `media`、`media/movies` |
+| `--ttl DURATION` | 否 | `24h` | Go duration 语法（`30m`、`24h`、`168h`）；`0`（或负值）表示永不过期 |
+| `--signal URL` | 否 | `$P2PDRIVE_SIGNAL` 或空 | 写入邀请 URI 的 `s` 参数；也可在远端用 `--signal` 覆盖 |
+| `--storage DIR` | 否 | 通用默认值 | 节点存储目录（决定使用哪把 `node.key`） |
+
+输出：
+
+```text
+token: <v1.xxx.yyy>
+invite: p2pdrive://<nodeID>?s=<signal>&t=<token>
+```
+
+邀请 URI 字段：
+
+- `p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>`
+- `s` 信令地址；`t` share token；`d` 可选直连地址
+- CLI `token` 只生成 `s`（如果有）和 `t`，不生成 `d`；运行中的节点通过 API `/api/node` 或 `/api/share/token` 生成的 invite 会附带 `d`（如果直连地址可用）
+- CLI `token` 不需要 `serve` 在跑；节点重启后同一 `node.key` 仍可校验该 token
+- 不要把 token 当作长期密码：它是 bearer 凭证，泄露后可按 scope 访问，建议使用最小 scope 和较短 TTL
+
+```bash
+# 整个 media 合集，24 小时有效
+p2pdrive token --storage ./nodeA --scope media --ttl 24h --signal wss://your-peerjs
+
+# 只分享 media/movies 子目录，7 天有效
+p2pdrive token --storage ./nodeA --scope media/movies --ttl 168h --signal wss://your-peerjs
+
+# 永不过期（仅适合可信环境）
+p2pdrive token --storage ./nodeA --scope all --ttl 0 --signal wss://your-peerjs
+```
+
+---
+
+## 6. `p2pdrive ls` —— 查看远端共享清单
+
+```bash
+p2pdrive ls <invite-uri> [--json] [--proto quic|hy2|classic] [--signal URL]
+```
+
+连上远端节点，打印当前 token scope 对应的 `ShareSnapshot`。
+
+| 参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `<invite-uri>` | 是 | — | `p2pdrive://...` 邀请 URI |
+| `--json` | 否 | `false` | 输出 `{"snapshot": {...}}` 格式的 JSON |
+| `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议；必须与服务端一致（浏览器兼容服务端用 `classic`） |
+| `--signal URL` | 否 | 空 | 覆盖邀请 URI 中的 `s` 信令地址 |
+
+人类可读输出每行：
+
+```text
+<collection>/<entrypath>\t<size>\t<sha256>
+```
+
+`--json` 输出示例：
+
+```json
+{
+  "snapshot": {
+    "version": "<16hex>",
+    "collections": [
+      {
+        "name": "media",
+        "entries": [
+          {"path": "movies/movie.mkv", "sha": "<64hex>", "size": 4294967296}
+        ]
+      }
+    ]
+  }
+}
+```
+
+```bash
+p2pdrive ls 'p2pdrive://...' --proto quic
+p2pdrive ls 'p2pdrive://...' --proto classic --json
+p2pdrive ls 'p2pdrive://...' --signal wss://other-broker.example/peerjs
+```
+
+---
+
+## 7. `p2pdrive pull` —— 拉取条目并保存
+
+```bash
+p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|classic] [--signal URL]
+```
+
+根据邀请 URI 从远端拉取一个条目，做 `.part` 断点续传、整文件 sha256 校验和原子改名。
+
+| 参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `<invite-uri>` | 是 | — | `p2pdrive://...` 邀请 URI |
+| `<collection/entrypath>` | 是 | — | 条目路径，格式为 `合集名/合集内路径`，例如 `media/movies/movie.mkv`；可用 `ls` 查询 |
+| `--out DIR` | 否 | `.` | 落盘目录；实际文件保存到 `<out>/<entry.Path>`（entry.Path 不含合集前缀），例如 `--out ./dl` 保存 `media/movies/movie.mkv` 到 `./dl/movies/movie.mkv` |
+| `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议，需与服务端一致 |
+| `--signal URL` | 否 | 空 | 覆盖邀请 URI 中的 `s` 信令地址 |
+
+行为：
+
+- 进度输出到 stderr（`done/size bytes`）；成功 stdout 输出 `done <bytes> bytes sha=ok`。
+- 已存在 `.part` 时从已有字节续传；全量收完后校验整文件 sha256，不符会失败并删 `.part`。
+- 落盘路径经过 `SafeDest` 校验，拒绝路径穿越和已存在父目录的 symlink。
+- 失败时返回退出码 `1`，具体错误在 stderr。
+
+```bash
+p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download --proto quic
+# done 4294967296 bytes sha=ok
+
+# 浏览器兼容（服务端 classic）
+p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download --proto classic
+
+# 中断后重跑相同命令继续 .part 续传
+p2pdrive pull 'p2pdrive://...' media/movies/movie.mkv --out ./download
+```
+
+---
+
+## 8. 端点、环境变量与常见流程
+
+### 环境变量
+
+| 变量 | 使用命令 | 说明 |
+|---|---|---|
+| `P2PDRIVE_STORAGE` | `serve/id/ingest/share/token` | 默认 storage 目录 |
+| `P2PDRIVE_API` | `serve` | 默认 API 监听地址 |
+| `P2PDRIVE_SIGNAL` | `serve/token/id` | 默认信令地址（`id` 也用它生成 invite） |
+| `P2PDRIVE_PROTO` | `serve/ls/pull` | 默认传输协议 |
+| `P2PDRIVE_SECRET` | `serve` | 节点级 PSK |
+| `P2PDRIVE_ADMIN_TOKEN` | `serve` | API 管理员 token |
+| `P2PDRIVE_PULL_PROTO` | `serve` | API `/api/transfers` 远端拉取默认协议（默认 `quic`） |
+
+### 完整例子：节点 A 分享给节点 B
+
+```bash
+# 终端 1：节点 A 启动（CLI 互传用 quic；若给浏览器用 classic）
+p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto quic
+
+# 终端 2：节点 A 入库、设共享范围、签发邀请
+p2pdrive ingest ./movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv
+p2pdrive share set --storage ./nodeA media
+INVITE="$(p2pdrive token --storage ./nodeA --scope media --ttl 24h --signal wss://your-peerjs | sed -n 's/^invite: //p')"
+
+# 节点 B：查看并拉取
+p2pdrive ls "$INVITE" --proto quic
+p2pdrive pull "$INVITE" media/movies/movie.mkv --out ./download --proto quic
+```
+
+### 完整例子：节点 A 分享给浏览器（classic）
+
+```bash
+# 节点 A 用 classic 监听，浏览器 panel 只能走 classic
+p2pdrive serve --storage ./nodeA --signal wss://your-peerjs --proto classic --api 127.0.0.1:7460
+
+p2pdrive ingest ./photo.jpg --storage ./nodeA --collection pics --path 2026/photo.jpg
+p2pdrive share set --storage ./nodeA pics
+p2pdrive token --storage ./nodeA --scope pics --ttl 2h --signal wss://your-peerjs
+# 把 invite URI 给 web/panel/panel.html（或通过 /console/ 生成的 invite）
+```
+
+### 关于 `--ref` 零拷贝
+
+```bash
+p2pdrive ingest /mnt/nas/movie.mkv --storage ./nodeA --collection media --path movies/movie.mkv --ref
+```
+
+之后 `share`、`token`、`ls`、`pull`、浏览器下载流程完全不变；区别只是服务端从原始外部路径读取字节。外部文件变更或删除后该条目会 404，重新执行同样的 `ingest --ref` 即可刷新 sha 和 Entry。
