@@ -58,6 +58,7 @@ scripts/{check-deps.sh,e2e.sh}  .github/workflows/ci.yml
 - `docs/spec/data-model.md`：数据模型
 - `docs/spec/security.md`：安全模型与硬测试
 - `docs/cli.md`：CLI 概念（ingest / token）与全部子命令、参数教程
+- `docs/comparison.md`：与 croc、magic-wormhole、FilePizza、LocalSend 等同类工具的对比矩阵
 - `CHANGELOG.md`：版本与发布说明
 
 ## 当前状态（v0.1.0-mvp0）
