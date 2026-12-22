@@ -4,7 +4,7 @@
 #   * 其它模块的 import 只许指向更低的层（L3 -> L2 -> L1 -> L0）；
 #   * 同一顶层模块内部（含子包）不算违规；
 #   * cmd/p2pdrive 是 wiring 入口，豁免；
-#   * web/ 不在 Go 包图里，不检查。
+#   * web/console 是嵌入式静态资源包（只允许标准库），按 L0 处理。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,6 +18,7 @@ declare -A LAYER=(
   [rpc]=2
   [transfer]=2
   [api]=3
+  [web]=0
 )
 fail=0
 checked=0

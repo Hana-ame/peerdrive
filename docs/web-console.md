@@ -18,7 +18,7 @@
   │  HTTP
   ▼
 p2pdrive serve --api 127.0.0.1:7460
-  ├── /          web/console 静态页面（管理台）
+  ├── /          内嵌的 web/console 静态页面（管理台）
   ├── /api/*     api.Server 路由（同进程、同源）
   └── /__web/*   登录 / 会话 cookie
 ```
@@ -143,19 +143,16 @@ p2pdrive serve --storage ./node \
 
 “鉴权 = 是”表示设置了 `--admin-token` 时需要 `Authorization: Bearer <token>`、`?token=` 或 `pd_admin` cookie；未设置 token 时仅允许回环地址访问。
 
-## 静态文件查找
+## 内嵌与压缩
 
-`p2pdrive serve` 通过 [cmd/p2pdrive/adapters.go](../cmd/p2pdrive/adapters.go) 中的 `findConsoleDir()` 查找 [web/console](../web/console/index.html)，查找顺序为：
+管理台静态文件通过 Go `//go:embed` 内嵌进 `p2pdrive` 二进制，由 [web/console/embed.go](../web/console/embed.go) 导出 `console.FS`，在 [cmd/p2pdrive/serve.go](../cmd/p2pdrive/serve.go) 中通过 `api.Deps.ConsoleFS` 注入。`serve` 不再从工作目录或可执行文件旁查找 `web/console`：
 
-1. 当前工作目录下的 `web/console`；
-2. 可执行文件所在目录旁的 `web/console`。
-
-接线位置见 [cmd/p2pdrive/serve.go](../cmd/p2pdrive/serve.go)。如果找不到 `web/console`：
-
-- `/` 会返回 404 和 `management web not available: web/console not found`；
-- `/api/*` 仍然可用。
-
-因此请从仓库根目录启动 `p2pdrive serve`，或把 `web/console/` 目录放到二进制旁边。
+- 内嵌文件：[web/console/index.html](../web/console/index.html)、[web/console/console.css](../web/console/console.css)、[web/console/console.js](../web/console/console.js)；
+- 修改这三个文件后需要重新 `go build` 才会进入二进制；
+- 响应带 `Vary: Accept-Encoding`；当请求支持 gzip 且不是 `HEAD` / `Range` 请求时，`api/web_gzip.go` 对 HTML/CSS/JS 响应做 gzip 压缩并返回 `Content-Encoding: gzip`；
+- `HEAD` 和单段 `Range` 请求保持未压缩原文件，断点续传偏移不变；
+- `api.Deps.ConsoleDir` 仍保留为测试/本地定制的磁盘回退（`ConsoleFS` 优先），CLI 不使用；
+- 若未注入 `ConsoleFS` 且未设置 `ConsoleDir`，`/` 返回 404 和 `management web not available: console assets not embedded`。
 
 ## 开发与验证
 

@@ -11,6 +11,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -116,11 +117,12 @@ type Deps struct {
 	Token      string            // admin token; "" = loopback only
 	Addr       string            // Serve listen address; "" = DefaultAddr
 	Hub        *Hub              // optional; nil → New creates one (see Server.Hub)
-	ConsoleDir string            // web/console directory served at /; "" = disabled
+	ConsoleFS  fs.FS             // embedded web/console assets served at /; takes precedence over ConsoleDir
+	ConsoleDir string            // optional on-disk web/console fallback (tests / local dev); "" = disabled
 	Logger     *slog.Logger      // optional; nil → slog.Default()
 }
 
-// Server serves the local API and, when ConsoleDir is set, the operator console.
+// Server serves the local API and, when a console FS/dir is set, the operator console.
 type Server struct {
 	Addr  string
 	Token string

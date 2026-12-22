@@ -6,7 +6,7 @@ import "net/http"
 // The legacy path still goes through authMiddleware (because buildHandler
 // routes /console/* there), then redirects to the root management web.
 func (s *Server) registerConsole(m *http.ServeMux) {
-	if s.deps.ConsoleDir == "" {
+	if s.consoleFS() == nil {
 		return
 	}
 	redirect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

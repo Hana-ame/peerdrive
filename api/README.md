@@ -2,8 +2,8 @@
 
 > 相关文档：[README](../README.md) · [管理台文档](../docs/web-console.md) · [CLI 用法与参数教程](../docs/cli.md) · [serve 接线](../cmd/p2pdrive/serve.go) · [管理台源码](../web/console/index.html)
 
-职责：本机唯一管理面；`/api/*` + `/` 管理台静态（`ConsoleDir` 非空时）；不做 WS admin；仅提供下载为 attachment 的条目下载路由（强制 `Content-Disposition: attachment`），不做 inline 预览/转码路由。
-实现见 [`api/web.go`](web.go)、[`api/static.go`](static.go)、[`api/routes.go`](routes.go)、[`api/server.go`](server.go)。
+职责：本机唯一管理面；`/api/*` + `/` 管理台静态（`ConsoleFS` 内嵌资源，或测试用 `ConsoleDir` 非空时）；不做 WS admin；仅提供下载为 attachment 的条目下载路由（强制 `Content-Disposition: attachment`），不做 inline 预览/转码路由。
+实现见 [`api/web.go`](web.go)、[`api/web_gzip.go`](web_gzip.go)、[`api/static.go`](static.go)、[`api/routes.go`](routes.go)、[`api/server.go`](server.go)。
 依赖：只 import `core` + 标准库。与 identity/blob/library/transfer/net+rpc 的耦合全部走 `Deps` 里的消费方端口
 （其它模块合流前 api 必须能单独过 CI；合流后由 cmd 侧 adapter 对接）。
 
@@ -22,7 +22,7 @@
   - 下载路由从 `Store.Open` 流式输出（CAS / ref / chunked manifest 透明兼容），强制 `Content-Disposition: attachment` + `application/octet-stream`，带 `Content-Length`、`Accept-Ranges: bytes`，支持 `HEAD` 和单段 `Range`（断点续传）；只读，不删除节点存储中的源文件
 - `GET/POST /api/transfers` · `GET/HEAD /api/transfers/{id}/download` · `DELETE /api/transfers/{id}` · `GET /api/events`（SSE，`data: {...}\n\n` + 25s `: ping`）
   - transfer 下载路由仅在任务 `state=done` 时读取 `dst` 文件流式输出（attachment + Range/HEAD），只读、不删除本地目标文件
-- `GET /`（`ConsoleDir` 非空时；管理台静态页面，无需先带 token；界面源码见 [`web/console/index.html`](../web/console/index.html)）
+- `GET /`（`ConsoleFS` 非空时；管理台静态页面内嵌在二进制中，无需先带 token；`Accept-Encoding: gzip` 的 GET 响应自动 gzip，`HEAD`/`Range` 不压缩；界面源码见 [`web/console/index.html`](../web/console/index.html)）
 - `GET /__web/session` · `POST /__web/login` `{token}` · `POST /__web/logout`（管理台登录/会话 cookie，实现见 [`api/web.go`](web.go)）
 - `GET /console/`（旧路径，保留兼容；经过鉴权后 301 重定向到 `/`，实现见 [`api/static.go`](static.go)）
 - 错误：`{"error":{"code","msg"}}`；BAD_REQUEST→400 UNAUTHORIZED→401 NOT_FOUND→404 RANGE→416 UNSUPPORTED→422 INTERNAL→500
@@ -30,9 +30,10 @@
 ## 接线（cmd/p2pdrive/serve.go）
 ```go
 api.New(api.Deps{Key: key, Gate: gate, Store: store, Lib: libAdapter{lib}, Transfer: tmAdapter{tm}, Remote: resolver,
-    NodeInfo: func() api.NodeStatus { ... }, Token: adminToken, ConsoleDir: "web/console"})
+    NodeInfo: func() api.NodeStatus { ... }, Token: adminToken, ConsoleFS: consoleweb.FS})
 ```
 - `Key`/`Gate`/`Store`：`*identity.Key` / `*identity.Gate` / `*blob.Store` 直接满足端口，无需 adapter
+- `ConsoleFS`：从 [`web/console/embed.go`](../web/console/embed.go) 的 `console.FS` 注入内嵌管理台资源；测试可改用 `ConsoleDir`
 - `Lib`：adapter 转发 `SafeDest`；可选实现 `CollectionUpdatedAt(name) time.Time` 回填 `updatedAt`
 - `Transfer`：adapter 把 `transfer.Job`/`[]transfer.Job` 转成 `api.Job`/`[]api.Job`（字段同构，可直接转换）
 - `Remote`：adapter 实现 `Resolve(ctx, uri, path) (api.PeerEntry, error)`：`identity.ParseInvite` → `net.New`+`Dial`

@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/Hana-ame/peerdrive/core"
@@ -34,6 +36,18 @@ func (s *Server) isRequestAuthed(r *http.Request) bool {
 	return got != "" && tokenEqual(got, s.Token)
 }
 
+// consoleFS returns the embedded console assets when provided, falling back to
+// the optional ConsoleDir used by tests and local development.
+func (s *Server) consoleFS() fs.FS {
+	if s.deps.ConsoleFS != nil {
+		return s.deps.ConsoleFS
+	}
+	if s.deps.ConsoleDir != "" {
+		return os.DirFS(s.deps.ConsoleDir)
+	}
+	return nil
+}
+
 func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
 	// Keep the tokenless mode loopback-only even for the login page.
 	if s.Token == "" && !isLoopbackRemote(r.RemoteAddr) {
@@ -62,13 +76,14 @@ func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusMethodNotAllowed, core.ErrBadRequest, "method not allowed")
 		return
 	}
-	if s.deps.ConsoleDir == "" {
-		writeErrorCode(w, http.StatusNotFound, core.ErrNotFound, "management web not available: web/console not found")
+	console := s.consoleFS()
+	if console == nil {
+		writeErrorCode(w, http.StatusNotFound, core.ErrNotFound, "management web not available: console assets not embedded")
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
-	http.FileServer(http.Dir(s.deps.ConsoleDir)).ServeHTTP(w, r)
+	withConsoleGzip(http.FileServer(http.FS(console))).ServeHTTP(w, r)
 }
 
 func (s *Server) handleWebLogin(w http.ResponseWriter, r *http.Request) {

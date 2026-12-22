@@ -1,13 +1,16 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestWebSessionAndLoginFlow(t *testing.T) {
@@ -98,6 +101,69 @@ func TestWebSessionAndLoginFlow(t *testing.T) {
 	}
 	if !cleared {
 		t.Fatal("logout did not clear pd_admin cookie")
+	}
+}
+
+func TestWebConsoleFSAndGzip(t *testing.T) {
+	fsys := fstest.MapFS{
+		"index.html":  {Data: []byte("<h1>embedded console</h1>")},
+		"console.css": {Data: []byte("body { color: red; }\n")},
+	}
+	h := New(Deps{ConsoleFS: fsys}).Handler()
+	const loop = "127.0.0.1:40032"
+
+	// Without Accept-Encoding the embedded asset is served raw.
+	rec := doJSON(t, h, http.MethodGet, "/", "", loop, nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != "<h1>embedded console</h1>" {
+		t.Fatalf("GET / raw = %d %q", rec.Code, rec.Body.String())
+	}
+	if ce := rec.Header().Get("Content-Encoding"); ce != "" {
+		t.Fatalf("raw response Content-Encoding = %q", ce)
+	}
+	if vary := rec.Header().Get("Vary"); !strings.Contains(vary, "Accept-Encoding") {
+		t.Fatalf("Vary = %q, want Accept-Encoding", vary)
+	}
+
+	// With gzip support the same asset is compressed on the fly.
+	rec = doJSON(t, h, http.MethodGet, "/", "", loop, map[string]string{"Accept-Encoding": "gzip"})
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET / gzip = %d Content-Encoding=%q", rec.Code, rec.Header().Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	body, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("read gzip body: %v", err)
+	}
+	if err := zr.Close(); err != nil {
+		t.Fatalf("close gzip reader: %v", err)
+	}
+	if string(body) != "<h1>embedded console</h1>" {
+		t.Fatalf("decompressed body = %q", body)
+	}
+
+	// q=0 opts out; Range requests stay uncompressed so offsets are exact.
+	rec = doJSON(t, h, http.MethodGet, "/", "", loop, map[string]string{"Accept-Encoding": "gzip;q=0"})
+	if rec.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("gzip;q=0 response got Content-Encoding = %q", rec.Header().Get("Content-Encoding"))
+	}
+	rec = doJSON(t, h, http.MethodGet, "/", "", loop, map[string]string{
+		"Accept-Encoding": "gzip",
+		"Range":           "bytes=0-3",
+	})
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "<h1>" {
+		t.Fatalf("Range response = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("Range response got Content-Encoding = %q", rec.Header().Get("Content-Encoding"))
+	}
+
+	// Non-HTML asset is compressed as well.
+	rec = doJSON(t, h, http.MethodGet, "/console.css", "", loop, map[string]string{"Accept-Encoding": "gzip"})
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET /console.css gzip = %d Content-Encoding=%q", rec.Code, rec.Header().Get("Content-Encoding"))
 	}
 }
 

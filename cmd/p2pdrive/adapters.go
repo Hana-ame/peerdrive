@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -217,18 +215,4 @@ func randomPeerID() string {
 		return hex.EncodeToString(b[:])
 	}
 	return fmt.Sprintf("cli-%x", time.Now().UnixNano())
-}
-
-// findConsoleDir 找工作目录或二进制旁侧的 web/console。
-func findConsoleDir() string {
-	candidates := []string{"web/console"}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "web", "console"))
-	}
-	for _, dir := range candidates {
-		if st, err := os.Stat(filepath.Join(dir, "index.html")); err == nil && !st.IsDir() {
-			return dir
-		}
-	}
-	return ""
 }

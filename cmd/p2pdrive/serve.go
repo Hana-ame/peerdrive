@@ -18,6 +18,7 @@ import (
 	peernet "github.com/Hana-ame/peerdrive/net"
 	"github.com/Hana-ame/peerdrive/rpc"
 	"github.com/Hana-ame/peerdrive/transfer"
+	consoleweb "github.com/Hana-ame/peerdrive/web/console"
 )
 
 // serveFlags 是 `p2pdrive serve` 的 flag 集（modules.md §10 CLI）。
@@ -148,11 +149,11 @@ func runServe(ctx context.Context, f serveFlags) error {
 				SecretSet:  f.secret != "",
 			}
 		},
-		Token:      f.adminToken,
-		Addr:       f.api,
-		Hub:        hub,
-		ConsoleDir: findConsoleDir(),
-		Logger:     logger,
+		Token:     f.adminToken,
+		Addr:      f.api,
+		Hub:       hub,
+		ConsoleFS: consoleweb.FS,
+		Logger:    logger,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)
