@@ -1,7 +1,7 @@
 // rtc.test.mjs — 浏览器 offerer 流程（伪 RTCPeerConnection + 伪 signaling，不需要真浏览器）。
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { establish, OFFER_METADATA, DEFAULT_ICE_SERVERS, randomId } from './rtc.js'
+import { establish, ctlHandshake, CTL_LABEL, CTL_INIT, OFFER_METADATA, DEFAULT_ICE_SERVERS, randomId } from './rtc.js'
 
 const NODE = '0123456789abcdef0123456789abcdef'
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -82,7 +82,7 @@ class FakePC {
 }
 
 describe('rtc/establish（browser = offerer）', () => {
-  it('createDataChannel("drive",{ordered:true}) → OFFER(metadata p2pd/1;proto=classic) → 缓存候选 → ANSWER → 候选灌入 → DC open resolve', async () => {
+  it('createDataChannel("ctl",{ordered:true}) → OFFER(metadata p2pd/1;proto=classic) → 缓存候选 → ANSWER → 候选灌入 → DC open resolve', async () => {
     const sig = new FakeSignaling()
     const p = establish({ signaling: sig, nodeId: NODE, RTCPeerConnectionImpl: FakePC, timeoutMs: 500, connectionId: 'c1' })
     await tick()
@@ -92,7 +92,7 @@ describe('rtc/establish（browser = offerer）', () => {
     assert.equal(offer.dst, NODE)
     assert.equal(offer.payload.type, 'data')
     assert.equal(offer.payload.connectionId, 'c1')
-    assert.equal(offer.payload.label, 'drive')
+    assert.equal(offer.payload.label, 'ctl')
     assert.equal(offer.payload.metadata, 'p2pd/1;proto=classic')
     assert.equal(OFFER_METADATA, 'p2pd/1;proto=classic')
     assert.equal(offer.payload.reliable, true)
@@ -101,7 +101,7 @@ describe('rtc/establish（browser = offerer）', () => {
 
     const pc = FakePC.last
     assert.ok(Array.isArray(pc.config.iceServers) && pc.config.iceServers.length === DEFAULT_ICE_SERVERS.length)
-    assert.equal(pc.dc.label, 'drive')
+    assert.equal(pc.dc.label, 'ctl')
     assert.deepEqual(pc.dc.options, { ordered: true })
     assert.equal(pc.dc.binaryType, 'arraybuffer')
 
@@ -148,7 +148,7 @@ describe('rtc/establish（browser = offerer）', () => {
     pc.dc.open()
     const conn = await p
     assert.equal(conn.connectionId, 'c1')
-    assert.equal(conn.label, 'drive')
+    assert.equal(conn.label, 'ctl')
     assert.equal(conn.pc, pc)
     assert.equal(conn.dc, pc.dc)
     conn.close()
@@ -195,5 +195,51 @@ describe('rtc/establish（browser = offerer）', () => {
     const id = randomId(8)
     assert.match(id, /^[0-9a-f]{16}$/)
     assert.notEqual(randomId(8), id)
+  })
+})
+
+describe('rtc/ctlHandshake（与 Go net/link.go handshakeListener 对齐）', () => {
+  it('先发 init JSON，收到节点 init 后 resolve 并释放 onmessage', async () => {
+    const dc = new FakeDC(CTL_LABEL, { ordered: true })
+    dc.readyState = 'open'
+    const p = ctlHandshake(dc, { timeoutMs: 200 })
+    assert.equal(dc.sent.length, 1)
+    const sent = JSON.parse(new TextDecoder().decode(dc.sent[0]))
+    assert.deepEqual(sent, { type: 'init', proto: 'classic' })
+    assert.deepEqual({ ...CTL_INIT }, { type: 'init', proto: 'classic' })
+    const reply = new TextEncoder().encode('{"type":"init","proto":"classic"}').buffer
+    dc.onmessage({ data: reply })
+    await p
+    assert.equal(dc.onmessage, null)
+    assert.equal(dc.onclose, null)
+  })
+
+  it('节点回 error → ERR_CONNECT；回错 proto → ERR_PROTOCOL', async () => {
+    const mk = () => {
+      const dc = new FakeDC(CTL_LABEL, { ordered: true })
+      dc.readyState = 'open'
+      return dc
+    }
+    const dc1 = mk()
+    const p1 = ctlHandshake(dc1, { timeoutMs: 200 })
+    dc1.onmessage({ data: new TextEncoder().encode('{"type":"error","error":"proto mismatch"}').buffer })
+    await assert.rejects(p1, (e) => e.code === 'ERR_CONNECT')
+
+    const dc2 = mk()
+    const p2 = ctlHandshake(dc2, { timeoutMs: 200 })
+    dc2.onmessage({ data: new TextEncoder().encode('{"type":"init","proto":"quic"}').buffer })
+    await assert.rejects(p2, (e) => e.code === 'ERR_PROTOCOL')
+  })
+
+  it('节点不回 init → ERR_TIMEOUT；握手期间 DC 关闭 → ERR_CONNECT', async () => {
+    const dc = new FakeDC(CTL_LABEL, { ordered: true })
+    dc.readyState = 'open'
+    await assert.rejects(() => ctlHandshake(dc, { timeoutMs: 20 }), (e) => e.code === 'ERR_TIMEOUT')
+
+    const dc2 = new FakeDC(CTL_LABEL, { ordered: true })
+    dc2.readyState = 'open'
+    const p = ctlHandshake(dc2, { timeoutMs: 200 })
+    dc2.onclose({})
+    await assert.rejects(p, (e) => e.code === 'ERR_CONNECT')
   })
 })

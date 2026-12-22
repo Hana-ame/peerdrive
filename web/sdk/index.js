@@ -3,13 +3,14 @@
 //   client.node / client.scope / client.share() / client.open(path, {off}) / client.save(path, {name, onProgress}) / client.close()
 import { parseInvite } from './invite.js'
 import { buildSignalUrl, Signaling } from './signal.js'
-import { establish, randomId } from './rtc.js'
+import { establish, ctlHandshake, randomId } from './rtc.js'
 import { Mux } from './mux.js'
 import { RpcClient } from './rpc.js'
 import { SdkError, ERR } from './errors.js'
 import { saveStream } from './save.js'
 
 export { parseInvite, SdkError, buildSignalUrl, Mux, RpcClient }
+export { ctlHandshake, CTL_LABEL, CTL_INIT } from './rtc.js'
 export { Sha256, sha256Hex } from './sha256.js'
 export { saveStream } from './save.js'
 
@@ -85,6 +86,18 @@ export async function connect(uri, opts = {}) {
       metadata: opts.metadata,
     })
   } catch (e) {
+    try {
+      signaling.close()
+    } catch {}
+    throw e
+  }
+  emit({ phase: 'connect', step: 'handshake', nodeId: invite.nodeId })
+  try {
+    await ctlHandshake(conn.dc, { timeoutMs: opts.handshakeTimeoutMs })
+  } catch (e) {
+    try {
+      conn.close()
+    } catch {}
     try {
       signaling.close()
     } catch {}

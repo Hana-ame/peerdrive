@@ -1,6 +1,6 @@
 # net — 会话与多路流层（Lane A）
 
-PeerJS 兼容 WS 信令 + pion/webrtc("ctl" DataChannel) + pion/ice 打洞 + 三种承载（quic / hy2 / classic）。
+PeerJS 兼容 WS 信令 + pion/webrtc（DataChannel；native dialer 建 `"ctl"`，listener 接受首条）+ pion/ice 打洞 + 三种承载（quic / hy2 / classic）。
 不含任何网盘语义：OFFER 准入只认 `Config.Authorize`（identity.Gate.CheckOffer）或退化的 `Config.Secret` 比对。
 
 ## 文件
@@ -21,8 +21,8 @@ PeerJS 兼容 WS 信令 + pion/webrtc("ctl" DataChannel) + pion/ice 打洞 + 三
 
 1. dialer 连 `/peerjs?key=peerjs&id=<PeerID>&token=<rand>` 等 `OPEN`，发 `OFFER{dst, payload:{type:"data", connectionId, metadata}}`；
 2. `metadata = p2pd/1;proto=<p>[;auth=<hex>]`，`auth = hex(HMAC-SHA256(secret,"p2pdrive/offer/v1"))[:32]`（空 secret 不带 auth）；
-3. listener：`Authorize(meta)` 失败 → 回 `LEAVE`、不建 PC、不打洞；通过 → 建 PC、回 `ANSWER`、互发 `CANDIDATE`；
-4. dialer 先 `CreateDataChannel("ctl")` 再 offer；ctl 打开后互发 `{"type":"init","proto","bandwidth","ufrag","pwd"}` 与 `{"type":"cand"}`；
+3. listener：`Authorize(meta)` 失败 → 回 `LEAVE`、不建 PC、不打洞；通过 → 建 PC、回 `ANSWER`、互发 `CANDIDATE`；listener 接受对话框发来的首条 DataChannel（native dialer 建 `"ctl"`，浏览器可用自己的 label）；
+4. dialer 先 `CreateDataChannel("ctl")` 再 offer；ctl 打开后互发 `{"type":"init","proto":"classic"}`（浏览器也用同一条 JSON init）与 `{"type":"cand"}`；
    proto 不一致（或 OFFER metadata 与 ctl 不一致）→ 回 `{"type":"error"}` 并关会话；
 5. classic：ctl 直接当字节管跑 9 字节帧 mux；quic/hy2：pion/ice `Dial`/`Accept` → `icePacketConn` → quic-go / hysteria；
 6. `Session` 就绪；入站会话进 `inbox` 由 `Accept` 取。

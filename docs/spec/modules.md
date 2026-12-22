@@ -818,7 +818,7 @@ client.close()
 
 ### 实现方式
 
-- **信令**：`new WebSocket(signal)`（`wss://<host>/peerjs?key=peerjs&id=<rand8>&token=<rand>`）→ 发/收类型同 `net/peerjs.go`；浏览器是 **offerer**（DataChannel 只能 offerer 建）：`pc.createDataChannel('drive', {ordered:true})` → `createOffer` → `setLocalDescription` → 发 `OFFER{dst: nodeID, payload:{type:'data', connectionId, metadata:'p2pd/1;proto=classic'}}`；收 `ANSWER` → `setRemoteDescription`；`CANDIDATE` 双向转发（`addIceCandidate`）。ICE 失败/15 s 超时 → reject（`ERR_CONNECT`）。
+- **信令**：`new WebSocket(signal)`（`wss://<host>/peerjs?key=peerjs&id=<rand8>&token=<rand>`）→ 发/收类型同 `net/peerjs.go`；浏览器是 **offerer**（DataChannel 只能 offerer 建）：`pc.createDataChannel('ctl', {ordered:true})` → `createOffer` → `setLocalDescription` → 发 `OFFER{dst: nodeID, payload:{type:'data', connectionId, label:'ctl', metadata:'p2pd/1;proto=classic', ...}}`；收 `ANSWER` → `setRemoteDescription`；`CANDIDATE` 双向转发；DC open 后先做 classic 握手（浏览器发 `{"type":"init","proto":"classic"}`，等节点回同形 init），再交给 mux；ICE 失败/15 s 超时 → reject（`ERR_CONNECT`）。
 - **mux.js**：`DataChannel` 上 `arrayBuffer` 按 9 字节头拆帧 `[type:1][streamID:4][len:4]`；客户端分配 `streamID`（从 1 起）；`openStream()` 发 OPEN 帧返回 `{write(Uint8Array), read():Promise<chunk>, close()}`。
 - **rpc.js**：与 `core` 同构——每请求开一条流，写 `TextEncoder` 的 JSON（前缀 4 字节内嵌在 mux payload 里，即 `WriteMsg` 同格式）→ 读响应 `{ok, ...}`；`blob.open` 读完 header 后 `remain` 字节走 `reader`。
 - **save.js**：

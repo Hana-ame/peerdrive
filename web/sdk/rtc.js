@@ -1,10 +1,12 @@
-// rtc.js — browser is the offerer: RTCPeerConnection + createDataChannel('drive', {ordered:true}) → OFFER → ANSWER → DC open.
+// rtc.js — browser is the offerer: RTCPeerConnection + createDataChannel('ctl', {ordered:true}) → OFFER → ANSWER → DC open → ctl init handshake（ctlHandshake）。
 // 信令 payload 与 net/peerjs.go 的 pjSignal 对齐：
 //   OFFER/ANSWER: {type:"data", connectionId, label, metadata, reliable, serialization, sdp:{type,sdp}}
 //   CANDIDATE:    {type:"data", connectionId, candidate:{candidate,sdpMid,sdpMLineIndex,usernameFragment}}
 // 我们只接受来自 pin 在 invite 里的 nodeId（src）与本次 connectionId 的信令。
 import { SdkError, ERR } from './errors.js'
 
+export const CTL_LABEL = 'ctl'
+export const CTL_INIT = Object.freeze({ type: 'init', proto: 'classic' })
 export const OFFER_METADATA = 'p2pd/1;proto=classic'
 export const DEFAULT_ICE_SERVERS = Object.freeze([
   { urls: 'stun:stun.l.google.com:19302' },
@@ -40,7 +42,7 @@ export function establish(opts = {}) {
     const timeoutMs = Number(opts.timeoutMs) || 15000
     const connectionId = opts.connectionId || randomId(8)
     const metadata = opts.metadata || OFFER_METADATA
-    const label = opts.label || 'drive'
+    const label = opts.label || CTL_LABEL
 
     let pc = null
     let dc = null
@@ -168,5 +170,81 @@ export function establish(opts = {}) {
       .catch((e) => {
         finish(e instanceof SdkError ? e : new SdkError(ERR.CONNECT, 'createOffer failed: ' + ((e && e.message) || e)))
       })
+  })
+}
+
+// decodeCtl 把 DataChannel 的一条控制消息解成文本（浏览器 binaryType=arraybuffer，测试也可能给 string）。
+function decodeCtl(data) {
+  if (typeof data === 'string') return data
+  if (typeof ArrayBuffer !== 'undefined') {
+    if (data instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(data))
+    if (ArrayBuffer.isView(data)) return new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+  }
+  throw new Error('unsupported ctl message payload')
+}
+
+/**
+ * ctlHandshake(dc, {timeoutMs}) -> Promise<void>
+ * 与 Go 侧 net/link.go handshakeListener / handshakeDialer 的 classic 握手对齐：
+ *   browser 先发 {"type":"init","proto":"classic"}（UTF-8 JSON），等节点回同形 init 后，
+ *   才可以把同一个 DataChannel 交给 Mux（9 字节帧）。在此期间 onmessage 归握手函数所有。
+ */
+export function ctlHandshake(dc, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const timeoutMs = Number(opts.timeoutMs) || 15000
+    let settled = false
+    let timer = 0
+    let onMessage = null
+    const onClose = () => finish(new SdkError(ERR_CONNECT, 'data channel closed during ctl handshake'))
+    const cleanup = () => {
+      clearTimeout(timer)
+      if (dc && dc.onmessage === onMessage) dc.onmessage = null
+      if (dc && dc.onclose === onClose) dc.onclose = null
+    }
+    const finish = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (err) reject(err)
+      else resolve()
+    }
+    if (!dc || typeof dc.send !== 'function') {
+      finish(new SdkError(ERR_CONNECT, 'ctl handshake: missing data channel'))
+      return
+    }
+    if (dc.readyState === 'closed' || dc.readyState === 'closing') {
+      finish(new SdkError(ERR_CLOSED, 'data channel is closed'))
+      return
+    }
+    timer = setTimeout(() => finish(new SdkError(ERR.TIMEOUT, `ctl handshake timeout after ${timeoutMs}ms`)), timeoutMs)
+    onMessage = (ev) => {
+      let m
+      try {
+        m = JSON.parse(decodeCtl(ev && ev.data))
+      } catch (e) {
+        finish(new SdkError(ERR_PROTOCOL, 'bad ctl handshake message: ' + ((e && e.message) || e)))
+        return
+      }
+      if (!m || typeof m !== 'object') {
+        finish(new SdkError(ERR_PROTOCOL, 'bad ctl handshake message'))
+        return
+      }
+      if (m.type === 'error') {
+        finish(new SdkError(ERR_CONNECT, 'peer rejected ctl handshake: ' + (m.error || 'error')))
+        return
+      }
+      if (m.type === 'init' && m.proto === 'classic') {
+        finish(null)
+        return
+      }
+      finish(new SdkError(ERR_PROTOCOL, 'unexpected ctl handshake message: ' + JSON.stringify(m)))
+    }
+    dc.onmessage = onMessage
+    dc.onclose = onClose
+    try {
+      dc.send(new TextEncoder().encode(JSON.stringify(CTL_INIT)))
+    } catch (e) {
+      finish(new SdkError(ERR_CONNECT, 'ctl handshake send failed: ' + ((e && e.message) || e)))
+    }
   })
 }

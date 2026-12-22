@@ -143,9 +143,21 @@ function makeHarness(opts = {}) {
       this.onmessage = null
       this.onclose = null
       this.onerror = null
+      this.ctlReady = false
+      this.ctlInit = null
       dcs.push(this)
     }
     send(data) {
+      if (!this.ctlReady) {
+        const txt = typeof data === 'string' ? data : new TextDecoder().decode(data instanceof Uint8Array ? data : new Uint8Array(data))
+        const init = JSON.parse(txt)
+        if (!init || init.type !== 'init' || init.proto !== 'classic') throw new Error('bad ctl init: ' + txt)
+        this.ctlInit = init
+        this.ctlReady = true
+        const reply = new TextEncoder().encode(JSON.stringify({ type: 'init', proto: 'classic' })).buffer
+        if (this.onmessage) this.onmessage({ data: reply })
+        return
+      }
       fromClient(this, data)
     }
     close() {
@@ -312,10 +324,11 @@ describe('client/connect 全链路（伪服务端）', () => {
     assert.equal(h.log.offers[0].dst, NODE)
     assert.equal(h.log.offers[0].payload.metadata, 'p2pd/1;proto=classic')
     assert.equal(h.log.offers[0].payload.type, 'data')
-    assert.equal(h.log.offers[0].payload.label, 'drive')
+    assert.equal(h.log.offers[0].payload.label, 'ctl')
     assert.equal(h.log.offers[0].payload.sdp.sdp, 'v=0\r\nfake-offer-sdp')
-    assert.equal(h.dcs[0].label, 'drive')
+    assert.equal(h.dcs[0].label, 'ctl')
     assert.deepEqual(h.dcs[0].options, { ordered: true })
+    assert.deepEqual(h.dcs[0].ctlInit, { type: 'init', proto: 'classic' })
     // 错误 nodeID 的 ANSWER 被 pin 掉 → remoteDescription 是真实 answer；候选只有 server 那条
     assert.deepEqual(h.pcs[0].remoteDescription, { type: 'answer', sdp: 'v=0\r\nfake-answer-sdp' })
     assert.equal(h.pcs[0].candidates.length, 1)

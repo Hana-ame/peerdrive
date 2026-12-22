@@ -707,9 +707,8 @@ func (l *Link) runOffer(e *rtcEntry, key string, sig pjSignal) {
 	pc := e.pc
 	ctlCh := make(chan *ctlChannel, 1)
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		if dc.Label() != ctlDataChannelLabel {
-			return
-		}
+		// 协议只约定一条控制/数据通道：native dialer 建 "ctl"；浏览器/PeerJS 兼容客户端可能用
+		// 自己的 label（如 "ctl"/"drive"），不能把 label 当成协议门槛——直接接受首条通道。
 		select {
 		case ctlCh <- newCtlChannel(dc):
 		default:
