@@ -1,0 +1,39 @@
+# api — 本地管理面（HTTP JSON + SSE + console 托管）
+
+职责：本机唯一管理面；`/api/*` + 可选 `/console/*` 静态；不做 WS admin，不提供下载/预览路由（未提供 → D5 的 attachment 条目对 api 不适用）。
+依赖：只 import `core` + 标准库。与 identity/blob/library/transfer/net+rpc 的耦合全部走 `Deps` 里的消费方端口
+（其它模块合流前 api 必须能单独过 CI；合流后由 cmd 侧 adapter 对接）。
+
+## 接口
+- `New(Deps) *Server`；`Handler() http.Handler`；`Serve(ctx) error`（优雅关；非回环监听且 `Token==""` → 直接报错）
+- Deps 端口：`Key{NodeID}`、`Gate{IssueToken}`、`Store{Put}`、`Lib`（合集/共享/`SafeDest`）、
+  `Transfer{Save,List,Cancel,Wait}`、`Remote{Resolve}`（D3 远端链路：ParseInvite→Dial→rpc hello→ShareGet→FindEntry）
+- 事件：`Hub`（`NewHub` / `Subscribe` / `Publish`，非阻塞，满则丢）；`Deps.Hub` 或 `Server.Hub()`
+- 鉴权：`Token!=""` → `Authorization: Bearer` 或 `?token=`（常量时间比较；`?token=` 成功一次后下发 `pd_admin` cookie，
+  供 console 子资源/同源 fetch 复用）；`Token==""` → 仅回环 RemoteAddr，否则 403
+
+## 路由
+- `GET /api/node` · `POST /api/ingest`（raw body + `?collection=&path=`；或 `Content-Type: application/json` 的 `{localPath,collection?,path?}`）
+- `GET /api/collections` · `GET/PUT/DELETE /api/collections/{name}` · `GET/PUT /api/share` · `POST /api/share/token`
+- `GET/POST /api/transfers` · `DELETE /api/transfers/{id}` · `GET /api/events`（SSE，`data: {...}\n\n` + 25s `: ping`）
+- `GET /console/`（`ConsoleDir` 非空时；静态文件同样过鉴权）
+- 错误：`{"error":{"code","msg"}}`；BAD_REQUEST→400 UNAUTHORIZED→401 NOT_FOUND→404 RANGE→416 UNSUPPORTED→422 INTERNAL→500
+
+## 接线（cmd/p2pdrive/serve.go）
+```go
+api.New(api.Deps{Key: key, Gate: gate, Store: store, Lib: libAdapter{lib}, Transfer: tmAdapter{tm}, Remote: resolver,
+    NodeInfo: func() api.NodeStatus { ... }, Token: adminToken, ConsoleDir: "web/console"})
+```
+- `Key`/`Gate`/`Store`：`*identity.Key` / `*identity.Gate` / `*blob.Store` 直接满足端口，无需 adapter
+- `Lib`：adapter 补 `SetScope(api.Scope)/Scope() api.Scope`（转发 `library.SetScope/Scope`）与
+  `SafeDest`（转发 `library.SafeDest`）；可选实现 `CollectionUpdatedAt(name) time.Time` 回填 `updatedAt`
+- `Transfer`：adapter 把 `transfer.Job`/`[]transfer.Job` 转成 `api.Job`/`[]api.Job`（字段同构，可直接转换）
+- `Remote`：adapter 实现 `Resolve(ctx, uri, path) (api.PeerEntry, error)`：`identity.ParseInvite` → `net.New`+`Dial`
+  → `rpc.Dial(token)` → `ShareGet` → `transfer.FindEntry`；`Release` 关 rpc client / session / link
+- 事件：`hub := api.NewHub()`；`transfer.Options{Sources: ..., OnEvent: func(e transfer.Event) { hub.Publish(e) }}`
+- `POST /api/transfers`：`Resolve` → `Lib.SafeDest(out, entry.Path)` → `Transfer.Save`（`context.WithoutCancel`）→
+  后台 `Transfer.Wait` 后调 `Release` 恰好一次；路由失败时 `Release` 也恰好一次
+
+## 测试
+`go test ./api/`（只在 CI 跑）：ingest→collections→share→token 流程、JSON ingest、鉴权（401/403/200/cookie）、
+SSE 收一条进度、transfers 全流程 + Release 一次、非回环无 token 拒启、优雅关、console 静态托管。
