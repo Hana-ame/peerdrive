@@ -1497,10 +1497,14 @@ self.onmessage = async (ev) => {
       const h = handles.get(msg.name)
       if (!h) throw new Error('part is not open')
       const buf = new Uint8Array(msg.data)
-      const n = h.write(buf, { at: Number(msg.at) || 0 })
-      if (n !== buf.byteLength) throw new Error('short write ' + n + '/' + buf.byteLength)
+      let off = 0
+      while (off < buf.byteLength) {
+        const n = h.write(off === 0 ? buf : buf.subarray(off), { at: (Number(msg.at) || 0) + off })
+        if (!(n > 0)) throw new Error('opfs write made no progress')
+        off += n
+      }
       h.flush()
-      value = n
+      value = off
     } else if (msg.op === 'size') {
       value = await sizeOf(msg.name)
     } else if (msg.op === 'close') {
