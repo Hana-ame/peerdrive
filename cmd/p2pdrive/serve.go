@@ -89,8 +89,9 @@ func runServe(ctx context.Context, f serveFlags) error {
 	hub := api.NewHub()
 	reg := newPeerRegistry()
 	tm := transfer.NewManager(transfer.Options{
-		Sources: []transfer.Source{transfer.LocalSource{Store: store}, reg},
-		OnEvent: func(ev transfer.Event) { hub.Publish(ev) },
+		Sources:        []transfer.Source{transfer.LocalSource{Store: store}, reg},
+		ChunkProviders: []transfer.ChunkProvider{reg},
+		OnEvent:        func(ev transfer.Event) { hub.Publish(ev) },
 	})
 
 	var stuns []string

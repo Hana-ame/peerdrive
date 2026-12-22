@@ -78,3 +78,5 @@ jobs:
         run: go mod tidy
       - name: e2e
         run: bash scripts/e2e.sh
+      - name: perf smoke
+        run: bash scripts/smoke-perf.sh

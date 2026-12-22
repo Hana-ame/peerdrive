@@ -593,10 +593,11 @@ func SafeDest(outDir, entryPath string) (string, error)
 
 ```
 transfer/
-  manager.go   Manager / Save / List / Get / Cancel / Wait
+  manager.go   Manager / Save / List / Get / Cancel / Wait（优先 tryChunkSave，回退 saveOne）
   source.go    Source / LocalSource / PeerSource / FindEntry
   save.go      saveOne：续传 / 拷贝 / 校验 / rename
-  chunked.go   ChunkSource / ChunkTask / ChunkFetcher（并发分块 + .part.state 位图续传）
+  chunked.go   ChunkSource / ChunkProvider / ChunkTask / ChunkFetcher（并发分块 + .part.state 位图续传）
+  chunk_save.go tryChunkSave：按 provider 取 manifest，失败自动回退 saveOne
 ```
 
 ### API
@@ -639,6 +640,9 @@ type Options struct {
 	MaxJobs int           // 默认 2
 	OnEvent func(Event)   // 可选（api 接到 SSE）
 	Buffer  int           // 默认 256 KiB
+	ChunkProviders []ChunkProvider // 可选；对端声明 chunk.v1 时优先并发分块
+	ChunkConcurrency int           // 默认由 ChunkFetcher 4
+	ChunkMaxAttempts int           // 默认由 ChunkFetcher 3
 }
 
 type Manager struct{ /* ... */ }
@@ -657,6 +661,13 @@ func FindEntry(snap core.ShareSnapshot, path string) (core.Entry, error) // path
 type ChunkSource interface {
 	OpenChunk(ctx context.Context, fileSha core.Hash, idx int) (io.ReadCloser, error)
 }
+type ChunkProvider interface {
+	ChunkSource
+	FetchManifest(ctx context.Context, fileSha core.Hash) (core.FileManifest, error)
+}
+// rpc.Client 与 cmd/p2pdrive 的 peerRegistry 均满足 ChunkProvider；
+// Manager.run 先 tryChunkSave：provider 返回 manifest 且 sha/size 匹配则用 ChunkFetcher，
+// 全部 provider 不可用（如 UNSUPPORTED/旧节点）才回退 saveOne/Source。
 type ChunkTask struct {
 	Dst         string
 	Manifest    core.FileManifest
@@ -1023,9 +1034,14 @@ cmd/p2pdrive pull <uri> col/dir/f.bin --out ./dl
  ├ Client.ShareGet(stream#2)                        → lib.SnapshotFor("col")          → ShareSnapshot
  ├ transfer.FindEntry(snapshot, "col/dir/f.bin")   → Entry{Path,Sha,Size}
  ├ transfer.Manager.Save(...):
- │    PeerSource.Open(sha, off) → Client.BlobOpen(stream#3)
- │      → server: lib.Allows("col", sha) → blob.Stat → blob.Open(sha, off, n) → io.CopyN → bytes
- │    → 写 f.bin.part（追加）→ sync → 重算 sha256 → == entry.Sha → rename → done
+ │    ┌ 对端声明 chunk.v1（rpc.Client.HasCap / peerRegistry 有 manifest）：
+ │    │  tryChunkSave → ChunkProvider.FetchManifest(stream#3+) → 校验 fileSha/size
+ │    │    → ChunkFetcher.Fetch（并发 4，x.chunk.open 逐块校验 sha + LimitReader）
+ │    │    → .part.state 位图续传 → 整文件 sha256 → rename → done
+ │    └ 否则回退顺序路径：
+ │       PeerSource.Open(sha, off) → Client.BlobOpen(stream#3)
+ │         → server: lib.Allows("col", sha) → blob.Stat → blob.Open(sha, off, n) → io.CopyN → bytes
+ │       → 写 f.bin.part（追加）→ sync → 重算 sha256 → == entry.Sha → rename → done
  └ 打印 "done 123456789 bytes sha=ok"
 ```
 

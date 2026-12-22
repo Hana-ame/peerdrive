@@ -20,6 +20,14 @@ type ChunkSource interface {
 	OpenChunk(ctx context.Context, fileSha core.Hash, idx int) (io.ReadCloser, error)
 }
 
+// ChunkProvider 是完整的分块取数端：既能分页取 manifest，也能按索引取 chunk。
+// rpc.Client 与 cmd/p2pdrive 的 peerRegistry 都满足；Manager 用它在支持 chunk.v1
+// 的对端上优先走分块路径，旧对端（UNSUPPORTED）自动回退普通 Source。
+type ChunkProvider interface {
+	ChunkSource
+	FetchManifest(ctx context.Context, fileSha core.Hash) (core.FileManifest, error)
+}
+
 // ChunkTask 描述一次分块下载：目标路径 + 完整 FileManifest。
 type ChunkTask struct {
 	Dst         string

@@ -154,7 +154,7 @@ func cmdPull(args []string) int {
 		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
 		return exitError
 	}
-	tm := transfer.NewManager(transfer.Options{
+	opts := transfer.Options{
 		Sources: []transfer.Source{transfer.PeerSource{Client: conn.cl}},
 		OnEvent: func(ev transfer.Event) {
 			switch ev.Type {
@@ -164,7 +164,11 @@ func cmdPull(args []string) int {
 				fmt.Fprintln(os.Stderr)
 			}
 		},
-	})
+	}
+	if conn.cl.HasCap(core.ChunkCaps) {
+		opts.ChunkProviders = []transfer.ChunkProvider{conn.cl}
+	}
+	tm := transfer.NewManager(opts)
 	id, err := tm.Save(ctx, path, entry, dst)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "p2pdrive pull: %v\n", err)
