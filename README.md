@@ -77,3 +77,7 @@ p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>
 ```
 
 `nodeID` 固定 Ed25519 公钥指纹；`s` 为信令地址，`t` 为只读 share token，`d` 为可选直连地址。三档可见性：`public` / `unlisted` / `private`。
+
+## License
+
+MIT © 2026 Hana-ame（见 [LICENSE](LICENSE)）
