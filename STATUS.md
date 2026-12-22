@@ -1,6 +1,15 @@
-# STATUS · 1214 合流（MVP-0）
+# STATUS · 1214 合流（MVP-0） + MVP-1 分块（1214-chunk）
 - 已合入：Lane A net+identity（#451）、B blob+library（#449）、C rpc+transfer（#452）、D api+console（#450）、E web sdk+panel（#453）。
 - 依赖：go.mod/go.sum 已由 Integrator 落库（go 1.26.0；modernc.org/sqlite、pion ice/stun/webrtc、quic-go、hysteria core/v2、gorilla/websocket）。
 - 已完成：cmd/p2pdrive 接线（serve/id/ingest/token/ls/pull；adapters.go 提供 rpc/api 端口适配、peerRegistry + apiPeerResolver）；浏览器 classic ↔ native 的 DataChannel 握手对齐（`ctl` label + JSON init，commits b941b77/dfc006a）。
-- 待办：e2e 三条黄金从 PENDING 换真断言、实网 NAT/TURN 端到端联调、性能冒烟。
+- 进行中（`1214-chunk`，基于 `1214`）：
+  - `core/chunk.go`：`Chunk` / `FileManifest` / 分页及 chunk open 类型；`ChunkCaps="chunk.v1"`、`ChunkSize=1 MiB`。
+  - `blob`：`schema.sql` 新增 `file_manifest` / `file_chunk`（含 `file_chunk_sha` 索引）；`store.go` 默认 copy/ref 都写 manifest（ref 单遍算整文件 + 块 sha，不复制）；`Manifest` / `ManifestPage` / `Segments` / `OpenChunk`；`blob.open/Stat/Has` 透明拼装 chunked 文件；旧整文件 blob 虚拟单 chunk；外部 ref 漂移统一 `NOT_FOUND`；SQLite 短事务。
+  - `rpc`：可选 `ChunkStore` 接口，`hello.caps` 自动追加 `chunk.v1`（旧 fakeStore 仍两 caps）；`x.chunk.manifest` / `x.chunk.open`；`Client` 新增 `ChunkManifest` / `FetchManifest` / `OpenChunk` / `HasCap`。
+  - `transfer`：`ChunkSource` / `ChunkTask` / `ChunkFetcher`（并发、`.part.state` 位图原子续传、LimitReader 防超大流、错误分级重试、空文件显式分支、整文件 sha 校验）；旧顺序续传 `Manager` 不变。
+  - `cmd/p2pdrive`：`serve` caps 增加 `chunk.v1`；新增 `manifest` / `segments` 子命令；`ingest` 默认 ref 与 `--copy` 走新分块存储。
+  - 文档：`约定.md`、`docs/spec/{data-model,wire,modules}.md`、`docs/cli.md`、`README.md`、`CHANGELOG.md`、`docs/adr/003-mvp1-chunking.md` 已更新。
+  - 待办：push `1214-chunk` 等 GitHub Actions 验证（本地不 build/test）；CI 绿后再合流。
+- 明确不做：分享站 / seed / cache / 搜索 / 审核 / 激励 / 多源调度器本身（未来另起 repo）。
+- 原待办：e2e 三条黄金从 PENDING 换真断言、实网 NAT/TURN 端到端联调、性能冒烟。
 - 说明：lane 分支命名由 `1214/<lane>` 改为 `1214-<lane>`（GitHub ref 不能与分支 `1214` 并存）；CI 由 PR pull_request 触发。
