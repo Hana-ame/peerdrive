@@ -190,11 +190,11 @@ func TestInvalidHashNeverTouchesDisk(t *testing.T) {
 		"abc",
 		"../evil",
 		"../../etc/passwd",
-		strings.Repeat("a", 63),
-		strings.Repeat("a", 65),
-		strings.Repeat("A", 64),
-		strings.Repeat("g", 64),
-		strings.Repeat("../", 21) + "ab",
+		core.Hash(strings.Repeat("a", 63)),
+		core.Hash(strings.Repeat("a", 65)),
+		core.Hash(strings.Repeat("A", 64)),
+		core.Hash(strings.Repeat("g", 64)),
+		core.Hash(strings.Repeat("../", 21) + "ab"),
 	}
 	for _, h := range bad {
 		rc, err := s.Open(h, 0, 0)
