@@ -104,14 +104,15 @@ func hy2NewServer(pConn stdnet.PacketConn, cert tls.Certificate, secret string, 
 //   - dialer 侧：cli != nil，OpenStream 走 cli.TCP；AcceptStream 不可用（hysteria 流只能客户端发起）。
 //   - listener 侧：srv != nil，AcceptStream 从 inbox 取；OpenStream 返回错误。
 type hy2Session struct {
-	peerID  string
-	meta    string
-	cli     hyClient.Client
-	srv     hyServer.Server
-	inbox   chan Stream
-	release func()
-	done    chan struct{}
-	once    sync.Once
+	peerID    string
+	meta      string
+	cli       hyClient.Client
+	srv       hyServer.Server
+	sharedSrv bool // true = directLoop 共享同一个 hyServer.Server，会话关闭时不关 srv
+	inbox     chan Stream
+	release   func()
+	done      chan struct{}
+	once      sync.Once
 }
 
 var _ Session = (*hy2Session)(nil)
@@ -153,7 +154,7 @@ func (s *hy2Session) finish() {
 		if s.cli != nil {
 			_ = s.cli.Close()
 		}
-		if s.srv != nil {
+		if s.srv != nil && !s.sharedSrv {
 			_ = s.srv.Close()
 		}
 		if s.release != nil {

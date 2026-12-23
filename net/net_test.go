@@ -456,16 +456,18 @@ func runLinkContract(t *testing.T, broker *fakeBroker, proto string) {
 
 	const secret = "contract-secret"
 	listener := newTestLink(t, Config{
-		PeerID: "listener-" + proto + "-" + randHex(3),
-		Secret: secret,
-		Signal: broker.url(),
-		Proto:  proto,
+		PeerID:           "listener-" + proto + "-" + randHex(3),
+		Secret:           secret,
+		Signal:           broker.url(),
+		Proto:            proto,
+		DisableBroadcast: true,
 	})
 	dialer := newTestLink(t, Config{
-		PeerID: "dialer-" + proto + "-" + randHex(3),
-		Secret: secret,
-		Signal: broker.url(),
-		Proto:  proto,
+		PeerID:           "dialer-" + proto + "-" + randHex(3),
+		Secret:           secret,
+		Signal:           broker.url(),
+		Proto:            proto,
+		DisableBroadcast: true,
 	})
 	go func() { _ = listener.Start(ctx) }()
 	broker.waitPeer(t, listener.cfg.PeerID)

@@ -5,7 +5,13 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/Hana-ame/peerdrive/core"
+	"github.com/Hana-ame/peerdrive/identity"
+	"github.com/Hana-ame/peerdrive/rpc"
 )
 
 // TestRunExitCodes 覆盖 cmd/p2pdrive 的子命令分发 / flag 解析 / 退出码（在 CI 的 go test 里跑）。
@@ -160,5 +166,82 @@ func TestEnvDefault(t *testing.T) {
 	t.Setenv("P2PDRIVE_SIGNAL", "wss://signal.example")
 	if got := envDefault("P2PDRIVE_SIGNAL", "fallback"); got != "wss://signal.example" {
 		t.Fatalf("envDefault env = %q", got)
+	}
+}
+
+func TestCmdTokenMultiDirect(t *testing.T) {
+	storage := filepath.Join(t.TempDir(), "node")
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	code := run([]string{
+		"token",
+		"--storage", storage,
+		"--scope", "media",
+		"--signal", "",
+		"--direct", "192.168.1.10:9000",
+		"--direct", "10.0.0.5:9000",
+	})
+	_ = w.Close()
+	os.Stdout = oldStdout
+	var out strings.Builder
+	buf := make([]byte, 4096)
+	for {
+		n, rerr := r.Read(buf)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	_ = r.Close()
+	if code != exitOK {
+		t.Fatalf("token --direct exit=%d, want %d (out=%q)", code, exitOK, out.String())
+	}
+	var inviteURI string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "invite: ") {
+			inviteURI = strings.TrimPrefix(line, "invite: ")
+		}
+	}
+	if inviteURI == "" {
+		t.Fatalf("missing invite line in output: %q", out.String())
+	}
+	inv, err := identity.ParseInvite(inviteURI)
+	if err != nil {
+		t.Fatalf("ParseInvite(%q): %v", inviteURI, err)
+	}
+	want := []string{"192.168.1.10:9000", "10.0.0.5:9000"}
+	if !reflect.DeepEqual(inv.Directs, want) || inv.Direct != want[0] {
+		t.Fatalf("inv.Directs = %v (Direct=%q), want %v", inv.Directs, inv.Direct, want)
+	}
+}
+
+func TestPeerRegistryLiveClients(t *testing.T) {
+	reg := newPeerRegistry()
+	sha := core.Hash(strings.Repeat("a", 64))
+	c1 := &rpc.Client{}
+	c2 := &rpc.Client{}
+	rc1 := reg.add(sha, c1)
+	rc2 := reg.add(sha, c2)
+
+	// 最新注册的活跃连接排在前面
+	got := reg.liveClients(sha)
+	if len(got) != 2 || got[0] != c2 || got[1] != c1 {
+		t.Fatalf("liveClients = %v, want [c2 c1]", got)
+	}
+	// remove 会先标 closed 并摘除，不影响同 sha 下的其它活跃连接
+	reg.remove(sha, rc2)
+	got = reg.liveClients(sha)
+	if len(got) != 1 || got[0] != c1 {
+		t.Fatalf("after remove(rc2): liveClients = %v, want [c1]", got)
+	}
+	reg.remove(sha, rc1)
+	if got := reg.liveClients(sha); len(got) != 0 {
+		t.Fatalf("after remove(rc1): liveClients = %v, want empty", got)
 	}
 }

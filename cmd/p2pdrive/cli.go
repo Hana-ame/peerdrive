@@ -253,12 +253,29 @@ func cmdIngest(args []string) int {
 	return exitOK
 }
 
+// stringListFlag 支持重复传参（--direct a --direct b）与逗号分隔（--direct a,b）。
+type stringListFlag []string
+
+func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *stringListFlag) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			*f = append(*f, part)
+		}
+	}
+	return nil
+}
+
 func cmdToken(args []string) int {
 	fs := newFlagSet("token")
 	storage := fs.String("storage", defaultStorage(), "storage directory")
 	scope := fs.String("scope", "", "share scope, e.g. colA or colA/dir")
 	ttl := fs.Duration("ttl", 24*time.Hour, "token lifetime (0 = never expires)")
 	signal := fs.String("signal", defaultSignal(), "signaling URL for the invite uri (empty to omit)")
+	var directs stringListFlag
+	fs.Var(&directs, "direct", "direct UDP address host:port for the invite uri (repeatable)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
@@ -277,7 +294,7 @@ func cmdToken(args []string) int {
 		fmt.Fprintf(os.Stderr, "p2pdrive token: %v\n", err)
 		return exitError
 	}
-	inv := identity.Invite{NodeID: key.NodeID(), Signal: *signal, Token: tok}
+	inv := identity.Invite{NodeID: key.NodeID(), Signal: *signal, Token: tok, Directs: []string(directs)}
 	fmt.Printf("token: %s\ninvite: %s\n", tok, inv.String())
 	return exitOK
 }

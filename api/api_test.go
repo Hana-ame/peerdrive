@@ -918,8 +918,8 @@ func TestTransfersFlow(t *testing.T) {
 	if call.path != "colA/dir/f.bin" || call.entry != e.remote.entry {
 		t.Fatalf("saved = %+v", call)
 	}
-	if call.dst != filepath.Join(out, "dir", "f.bin") {
-		t.Fatalf("dst = %q, want under out", call.dst)
+	if call.dst != filepath.Join(out, "colA", "dir", "f.bin") {
+		t.Fatalf("dst = %q, want %q", call.dst, filepath.Join(out, "colA", "dir", "f.bin"))
 	}
 
 	// Release is called exactly once after the job reaches a terminal state.

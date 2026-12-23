@@ -14,16 +14,25 @@ describe('invite/parseInvite', () => {
       signal: 'wss://signal.example.com',
       token: 'v1.abc_DEF-123',
       direct: '1.2.3.4:9999',
+      directs: ['1.2.3.4:9999'],
       uri,
     })
   })
 
   it('缺省字段 = 空串（s=&t=&d= 与完全不带 query 等价）', () => {
-    assert.deepEqual(parseInvite(`p2pdrive://${NODE}`), { nodeId: NODE, signal: '', token: '', direct: '', uri: `p2pdrive://${NODE}` })
+    assert.deepEqual(parseInvite(`p2pdrive://${NODE}`), { nodeId: NODE, signal: '', token: '', direct: '', directs: [], uri: `p2pdrive://${NODE}` })
     const inv = parseInvite(`p2pdrive://${NODE}?s=&t=&d=`)
     assert.equal(inv.signal, '')
     assert.equal(inv.token, '')
     assert.equal(inv.direct, '')
+    assert.deepEqual(inv.directs, [])
+  })
+
+  it('重复 d= 参数全部收入 directs 并去重保序', () => {
+    const uri = `p2pdrive://${NODE}?d=${encodeURIComponent('192.168.1.10:9000')}&d=&d=${encodeURIComponent('10.0.0.5:9000')}&d=${encodeURIComponent('192.168.1.10:9000')}`
+    const inv = parseInvite(uri)
+    assert.equal(inv.direct, '192.168.1.10:9000')
+    assert.deepEqual(inv.directs, ['192.168.1.10:9000', '10.0.0.5:9000'])
   })
 
   it('nodeID 大小写归一为小写', () => {

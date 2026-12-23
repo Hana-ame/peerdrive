@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -137,17 +138,50 @@ func TestTokenWrongKey(t *testing.T) {
 
 func TestInviteRoundtripFull(t *testing.T) {
 	in := Invite{
-		NodeID: strings.Repeat("a", 32),
-		Signal: "wss://broker.example.com:443",
-		Token:  "v1.eyJhIjox.abc",
-		Direct: "203.0.113.5:9000",
+		NodeID:  strings.Repeat("a", 32),
+		Signal:  "wss://broker.example.com:443",
+		Token:   "v1.eyJhIjox.abc",
+		Direct:  "203.0.113.5:9000",
+		Directs: []string{"203.0.113.5:9000"},
 	}
 	got, err := ParseInvite(in.String())
 	if err != nil {
 		t.Fatalf("ParseInvite: %v", err)
 	}
-	if got != in {
+	if !reflect.DeepEqual(got, in) {
 		t.Fatalf("roundtrip = %+v, want %+v", got, in)
+	}
+}
+
+func TestInviteRoundtripMultiDirect(t *testing.T) {
+	in := Invite{
+		NodeID:  strings.Repeat("b", 32),
+		Signal:  "wss://broker.example.com:443",
+		Token:   "v1.eyJhIjox.abc",
+		Directs: []string{"192.168.1.10:9000", "10.0.0.5:9000", "[fe80::1]:9000"},
+	}
+	uri := in.String()
+	if strings.Count(uri, "d=") != 3 {
+		t.Fatalf("expected 3 repeated d= params, got %q", uri)
+	}
+	got, err := ParseInvite(uri)
+	if err != nil {
+		t.Fatalf("ParseInvite: %v", err)
+	}
+	want := in
+	want.Direct = in.Directs[0]
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("roundtrip = %+v, want %+v", got, want)
+	}
+	// 去重保序
+	dupURI := "p2pdrive://" + in.NodeID + "?d=192.168.1.10:9000&d=&d=10.0.0.5:9000&d=192.168.1.10:9000"
+	gotDup, err := ParseInvite(dupURI)
+	if err != nil {
+		t.Fatalf("ParseInvite dup: %v", err)
+	}
+	wantDirects := []string{"192.168.1.10:9000", "10.0.0.5:9000"}
+	if !reflect.DeepEqual(gotDup.Directs, wantDirects) || gotDup.Direct != "192.168.1.10:9000" {
+		t.Fatalf("dedup = %+v, want %v", gotDup, wantDirects)
 	}
 }
 
@@ -157,7 +191,7 @@ func TestInviteRoundtripMinimal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseInvite: %v", err)
 	}
-	if got != in {
+	if !reflect.DeepEqual(got, in) {
 		t.Fatalf("roundtrip = %+v, want %+v", got, in)
 	}
 }

@@ -98,11 +98,12 @@ type PeerResolver interface {
 
 // NodeStatus is the runtime snapshot returned by Deps.NodeInfo.
 type NodeStatus struct {
-	Proto      string
-	Caps       []string
-	Signal     string
-	DirectAddr string
-	SecretSet  bool
+	Proto       string
+	Caps        []string
+	Signal      string
+	DirectAddr  string
+	DirectAddrs []string
+	SecretSet   bool
 }
 
 // Deps is the constructor input for New.

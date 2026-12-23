@@ -144,11 +144,12 @@ func runServe(ctx context.Context, f serveFlags) error {
 		},
 		NodeInfo: func() api.NodeStatus {
 			return api.NodeStatus{
-				Proto:      f.proto,
-				Caps:       []string{"sha256", "range", core.ChunkCaps},
-				Signal:     f.signal,
-				DirectAddr: link.Addr(),
-				SecretSet:  f.secret != "",
+				Proto:       f.proto,
+				Caps:        []string{"sha256", "range", core.ChunkCaps},
+				Signal:      f.signal,
+				DirectAddr:  link.Addr(),
+				DirectAddrs: link.Addrs(),
+				SecretSet:   f.secret != "",
 			}
 		},
 		Token:     f.adminToken,

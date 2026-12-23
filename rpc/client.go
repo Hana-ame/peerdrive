@@ -15,8 +15,9 @@ import (
 
 // ClientOptions 是 Dial 的参数。
 type ClientOptions struct {
-	Token string
-	Caps  []string // 默认 ["range"]
+	Token          string
+	Caps           []string // 默认 ["range"]
+	ExpectedNodeID string   // 非空时校验 hello 返回的 node.id，防止直连/广播串台
 }
 
 // Client 是 drive 协议客户端：每次调用开一条新流（一条流一个请求），可并发使用。
@@ -46,6 +47,10 @@ func Dial(ctx context.Context, sess net.Session, o ClientOptions) (*Client, erro
 	if err != nil {
 		_ = sess.Close()
 		return nil, err
+	}
+	if o.ExpectedNodeID != "" && res.Node.ID != o.ExpectedNodeID {
+		_ = sess.Close()
+		return nil, core.E(core.ErrUnauthorized, "peer nodeID mismatch: got %s, want %s", res.Node.ID, o.ExpectedNodeID)
 	}
 	c.node = res.Node
 	c.scope = res.Scope

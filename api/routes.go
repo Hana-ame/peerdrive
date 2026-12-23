@@ -113,13 +113,14 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 // ---- GET /api/node ----
 
 type nodeResponse struct {
-	NodeID     string   `json:"nodeId"`
-	Proto      string   `json:"proto"`
-	Caps       []string `json:"caps"`
-	Signal     string   `json:"signal"`
-	DirectAddr string   `json:"directAddr"`
-	SecretSet  bool     `json:"secretSet"`
-	Invite     string   `json:"invite"`
+	NodeID      string   `json:"nodeId"`
+	Proto       string   `json:"proto"`
+	Caps        []string `json:"caps"`
+	Signal      string   `json:"signal"`
+	DirectAddr  string   `json:"directAddr"`
+	DirectAddrs []string `json:"directAddrs,omitempty"`
+	SecretSet   bool     `json:"secretSet"`
+	Invite      string   `json:"invite"`
 }
 
 func (s *Server) nodeID() string {
@@ -140,7 +141,28 @@ func (s *Server) status() NodeStatus {
 	return NodeStatus{Caps: []string{"sha256", "range"}}
 }
 
-// buildInvite builds p2pdrive://<nodeID>?s=&t=&d= (empty fields omitted).
+func allDirectAddrs(st NodeStatus) []string {
+	var out []string
+	seen := make(map[string]struct{}, len(st.DirectAddrs)+1)
+	add := func(a string) {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			return
+		}
+		if _, ok := seen[a]; ok {
+			return
+		}
+		seen[a] = struct{}{}
+		out = append(out, a)
+	}
+	for _, a := range st.DirectAddrs {
+		add(a)
+	}
+	add(st.DirectAddr)
+	return out
+}
+
+// buildInvite builds p2pdrive://<nodeID>?s=&t=&d=&d= (empty fields omitted).
 func buildInvite(nodeID string, st NodeStatus, token string) string {
 	q := url.Values{}
 	if st.Signal != "" {
@@ -149,8 +171,8 @@ func buildInvite(nodeID string, st NodeStatus, token string) string {
 	if token != "" {
 		q.Set("t", token)
 	}
-	if st.DirectAddr != "" {
-		q.Set("d", st.DirectAddr)
+	for _, a := range allDirectAddrs(st) {
+		q.Add("d", a)
 	}
 	u := url.URL{Scheme: "p2pdrive", Host: nodeID, RawQuery: q.Encode()}
 	return u.String()
@@ -159,14 +181,20 @@ func buildInvite(nodeID string, st NodeStatus, token string) string {
 func (s *Server) handleNode(w http.ResponseWriter, r *http.Request) {
 	st := s.status()
 	id := s.nodeID()
+	addrs := allDirectAddrs(st)
+	direct := st.DirectAddr
+	if direct == "" && len(addrs) > 0 {
+		direct = addrs[0]
+	}
 	writeJSON(w, http.StatusOK, nodeResponse{
-		NodeID:     id,
-		Proto:      st.Proto,
-		Caps:       st.Caps,
-		Signal:     st.Signal,
-		DirectAddr: st.DirectAddr,
-		SecretSet:  st.SecretSet,
-		Invite:     buildInvite(id, st, ""),
+		NodeID:      id,
+		Proto:       st.Proto,
+		Caps:        st.Caps,
+		Signal:      st.Signal,
+		DirectAddr:  direct,
+		DirectAddrs: addrs,
+		SecretSet:   st.SecretSet,
+		Invite:      buildInvite(id, st, ""),
 	})
 }
 
@@ -583,7 +611,8 @@ func (s *Server) handleCreateTransfer(w http.ResponseWriter, r *http.Request) {
 			release()
 		}
 	}()
-	dst, err := s.deps.Lib.SafeDest(req.Out, pe.Entry.Path)
+	// 落盘保留完整的 <collection>/<entry.Path>，与 CLI pull 一致，避免不同合集同名文件互相覆盖。
+	dst, err := s.deps.Lib.SafeDest(req.Out, req.Path)
 	if err != nil {
 		writeError(w, err)
 		return

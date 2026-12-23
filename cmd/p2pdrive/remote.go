@@ -56,13 +56,14 @@ func dialInvite(ctx context.Context, uri, proto, signalOverride, secret string) 
 		Signal:  sig,
 		Proto:   proto,
 		Direct:  inv.Direct,
+		Directs: inv.AllDirects(),
 		Timeout: 20 * time.Second,
 	})
 	if err != nil {
 		_ = link.Close()
 		return nil, inv, err
 	}
-	cl, err := rpc.Dial(ctx, sess, rpc.ClientOptions{Token: inv.Token})
+	cl, err := rpc.Dial(ctx, sess, rpc.ClientOptions{Token: inv.Token, ExpectedNodeID: inv.NodeID})
 	if err != nil {
 		_ = sess.Close()
 		_ = link.Close()

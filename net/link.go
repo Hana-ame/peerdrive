@@ -44,9 +44,11 @@ const (
 	defaultProto       = "quic"
 	defaultMaxPeers    = 16
 	defaultBandwidth   = 50 // Mbps（hy2 Brutal）
-	defaultDialTimeout = 20 * time.Second
-	handshakeTimeout   = 20 * time.Second
-	dialSignalTimeout  = 15 * time.Second
+	defaultDialTimeout   = 20 * time.Second
+	handshakeTimeout     = 20 * time.Second
+	dialSignalTimeout    = 15 * time.Second
+	directHeadStart      = 400 * time.Millisecond
+	directAttemptTimeout = 4 * time.Second
 )
 
 // Link 是一个节点在 net 层的全部状态：信令连接、待接收会话队列、活动会话、准入与直连监听。
@@ -83,7 +85,8 @@ type Link struct {
 	certErr  error
 
 	addrMu sync.Mutex
-	addr   string
+	addrs  []string
+	dPort  int
 }
 
 // directListener 是 Config.ListenAddr 上的免信令直连 UDP 监听（quic / hy2）。
@@ -194,17 +197,43 @@ func (l *Link) certificate() (tls.Certificate, error) {
 	return l.cert, l.certErr
 }
 
-// Addr 返回本端直连地址 host:port（Config.DirectAddr 优先，否则自动探测）；未监听或 proto=classic 时为空。
+// Addr 返回本端首选直连地址 host:port（Config.DirectAddr 优先，否则自动探测）；未监听或 proto=classic 时为空。
 func (l *Link) Addr() string {
 	l.addrMu.Lock()
 	defer l.addrMu.Unlock()
-	return l.addr
+	if len(l.addrs) == 0 {
+		return ""
+	}
+	return l.addrs[0]
 }
 
-func (l *Link) setAddr(a string) {
+// Addrs 返回本端全部对外宣告的直连候选地址 host:port（去重保序，默认路由出口 IP 优先）；未监听或 proto=classic 时为空。
+func (l *Link) Addrs() []string {
 	l.addrMu.Lock()
-	l.addr = a
+	defer l.addrMu.Unlock()
+	if len(l.addrs) == 0 {
+		return nil
+	}
+	out := make([]string, len(l.addrs))
+	copy(out, l.addrs)
+	return out
+}
+
+func (l *Link) setAddrs(addrs []string, port int) {
+	l.addrMu.Lock()
+	if len(addrs) == 0 {
+		l.addrs = nil
+	} else {
+		l.addrs = append([]string(nil), addrs...)
+	}
+	l.dPort = port
 	l.addrMu.Unlock()
+}
+
+func (l *Link) directPort() int {
+	l.addrMu.Lock()
+	defer l.addrMu.Unlock()
+	return l.dPort
 }
 
 // Start 起信令注册循环（指数退避 1s→30s 重连）+ 直连 UDP 监听 + 网络指纹变化监听，阻塞到 ctx 结束或 Close。
@@ -225,6 +254,7 @@ func (l *Link) Start(ctx context.Context) error {
 		}
 	}
 	go l.directLoop(ctx)
+	go l.runBroadcastResponder(ctx)
 	go l.watchNetwork(ctx)
 	if len(l.sigURLs) == 0 {
 		select {
@@ -489,11 +519,28 @@ func (l *Link) forceSignalingReconnect() {
 	}
 }
 
+// refreshDirectAddrs 在本机网卡/IP 变化时重新计算直连宣告地址列表，避免 invite 里的 d= 长期滞留旧 IP。
+func (l *Link) refreshDirectAddrs() {
+	l.mu.Lock()
+	dl := l.direct
+	l.mu.Unlock()
+	if dl == nil || dl.udp == nil {
+		return
+	}
+	local := dl.udp.LocalAddr()
+	var boundPort int
+	if ua, ok := local.(*stdnet.UDPAddr); ok {
+		boundPort = ua.Port
+	}
+	l.setAddrs(l.advertisedAddrs(local), boundPort)
+}
+
 func (l *Link) watchNetwork(ctx context.Context) {
 	stop := make(chan struct{})
 	defer close(stop)
 	go watchNetworkChanges(stop, 5*time.Second, func(oldFP, newFP string) {
-		l.log.Info("net: network fingerprint changed, reconnecting signaling", "old", oldFP, "new", newFP)
+		l.log.Info("net: network fingerprint changed, refreshing direct addrs and reconnecting signaling", "old", oldFP, "new", newFP)
+		l.refreshDirectAddrs()
 		l.forceSignalingReconnect()
 	})
 	select {
@@ -520,9 +567,9 @@ func offerAuth(secret string) string {
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
-// directMeta 是免信令直连会话的伪 metadata（没有 OFFER 对端）。
-func directMeta(proto string) string {
-	return offerMetaPrefix + ";proto=" + proto + ";direct"
+// directMeta 是免信令直连会话的 metadata（QUIC ALPN / hy2 口令已完成 PSK 校验，使用合法 k=v 格式以通过 identity.Gate）。
+func directMeta(proto, secret string) string {
+	return offerMetadata(proto, secret) + ";direct=1"
 }
 
 func splitMeta(meta string) (kv map[string]string, ok bool) {
@@ -896,13 +943,34 @@ func (l *Link) handshakeListener(ctx context.Context, e *rtcEntry, ctl *ctlChann
 
 // Dial 拨一个 peer；Direct 非空时免信令直连 host:port（只支持 quic/hy2）。
 // Timeout 默认 20s；proto/secret/signal 可在 DialOptions 里覆盖。
+// collectDirects 合并去重 DialOptions.Direct 与 Directs（保序）。
+func collectDirects(single string, many []string) []string {
+	var out []string
+	seen := make(map[string]struct{}, len(many)+1)
+	add := func(raw string) {
+		for _, part := range splitList(raw) {
+			if _, ok := seen[part]; ok {
+				continue
+			}
+			seen[part] = struct{}{}
+			out = append(out, part)
+		}
+	}
+	for _, d := range many {
+		add(d)
+	}
+	add(single)
+	return out
+}
+
 func (l *Link) Dial(ctx context.Context, peerID string, o DialOptions) (Session, error) {
 	select {
 	case <-l.closing:
 		return nil, stdnet.ErrClosed
 	default:
 	}
-	if peerID == "" && o.Direct == "" {
+	directs := collectDirects(o.Direct, o.Directs)
+	if peerID == "" && len(directs) == 0 {
 		return nil, errors.New("net: empty peerID")
 	}
 	proto := strings.ToLower(strings.TrimSpace(o.Proto))
@@ -925,27 +993,207 @@ func (l *Link) Dial(ctx context.Context, peerID string, o DialOptions) (Session,
 	stopAfter := context.AfterFunc(l.ctx, cancel)
 	defer stopAfter()
 
-	if o.Direct != "" {
-		if proto == "classic" {
-			return nil, errors.New("net: direct dial supports quic|hy2 only")
-		}
-		sess, err := l.dialDirect(dctx, o.Direct, proto, secret)
-		if err != nil {
-			return nil, err
-		}
-		if !l.admit(sess) {
-			return nil, errors.New("net: max peers reached")
-		}
-		return sess, nil
-	}
-
 	brokers := splitList(o.Signal)
 	if len(brokers) == 0 {
 		brokers = l.sigURLs
 	}
-	if len(brokers) == 0 {
+
+	canDirect := proto != "classic"
+	canBroadcast := canDirect && peerID != "" && !o.DisableBroadcast && !l.cfg.DisableBroadcast
+	canSignal := peerID != "" && len(brokers) > 0
+
+	if !canDirect {
+		// classic 仅支持 WebRTC 信令；即便 invite 带了 d= 也忽略并直接走信令，不报错。
+		directs = nil
+		if !canSignal {
+			return nil, errors.New("net: no signaling server configured (classic does not support direct dial)")
+		}
+	} else if len(directs) == 0 && !canBroadcast && !canSignal {
 		return nil, errors.New("net: no signaling server configured (use Direct)")
 	}
+
+	raceCtx, raceCancel := context.WithCancel(dctx)
+	defer raceCancel()
+
+	winCh := make(chan Session, 1)
+	var (
+		winMu    sync.Mutex
+		won      bool
+		admitErr error
+	)
+	claim := func(sess Session) bool {
+		winMu.Lock()
+		if won {
+			winMu.Unlock()
+			_ = sess.Close()
+			return false
+		}
+		if !l.admit(sess) {
+			won = true
+			admitErr = errors.New("net: max peers reached")
+			winMu.Unlock()
+			_ = sess.Close()
+			raceCancel()
+			return false
+		}
+		won = true
+		winMu.Unlock()
+		winCh <- sess
+		raceCancel()
+		return true
+	}
+
+	var (
+		errMu sync.Mutex
+		errs  []string
+	)
+	recordErr := func(tag string, err error) {
+		if err == nil {
+			return
+		}
+		errMu.Lock()
+		errs = append(errs, tag+": "+err.Error())
+		errMu.Unlock()
+	}
+
+	var (
+		fastWG   sync.WaitGroup
+		allWG    sync.WaitGroup
+		seenMu   sync.Mutex
+		seenAddr = make(map[string]struct{}, len(directs)+4)
+	)
+
+	launchDirect := func(addr string) {
+		if !canDirect || addr == "" {
+			return
+		}
+		seenMu.Lock()
+		if _, ok := seenAddr[addr]; ok {
+			seenMu.Unlock()
+			return
+		}
+		seenAddr[addr] = struct{}{}
+		seenMu.Unlock()
+
+		fastWG.Add(1)
+		allWG.Add(1)
+		go func(target string) {
+			defer fastWG.Done()
+			defer allWG.Done()
+			actx := raceCtx
+			var acancel context.CancelFunc
+			if canSignal && timeout > directAttemptTimeout {
+				actx, acancel = context.WithTimeout(raceCtx, directAttemptTimeout)
+				defer acancel()
+			}
+			sess, err := l.dialDirect(actx, peerID, target, proto, secret)
+			if err != nil {
+				recordErr("direct("+target+")", err)
+				return
+			}
+			claim(sess)
+		}(addr)
+	}
+
+	// 阶段 1（t=0）：所有 d= 直连候选地址全量并发拨号。
+	for _, addr := range directs {
+		launchDirect(addr)
+	}
+
+	// 阶段 1b（t=0）：并行发起局域网 UDP 广播发现，收到应答立即加入直连竞速池。
+	if canBroadcast {
+		foundCh := make(chan string, 16)
+		bPort := l.broadcastPort(o.BroadcastPort)
+		fastWG.Add(1)
+		allWG.Add(1)
+		go func() {
+			defer fastWG.Done()
+			defer allWG.Done()
+			defer close(foundCh)
+			discoverLAN(raceCtx, peerID, proto, secret, bPort, foundCh)
+		}()
+		fastWG.Add(1)
+		allWG.Add(1)
+		go func() {
+			defer fastWG.Done()
+			defer allWG.Done()
+			for addr := range foundCh {
+				launchDirect(addr)
+			}
+		}()
+	}
+
+	fastDone := make(chan struct{})
+	go func() {
+		fastWG.Wait()
+		close(fastDone)
+	}()
+
+	// 阶段 2（回退 / Happy Eyeballs 并发竞速）：
+	// 若存在直连/广播尝试，先给 400ms 局域网先发窗口（或全失败立刻触发），随后并发拉起信令打洞。
+	if canSignal {
+		allWG.Add(1)
+		go func() {
+			defer allWG.Done()
+			if len(directs) > 0 || canBroadcast {
+				timer := time.NewTimer(directHeadStart)
+				select {
+				case <-timer.C:
+				case <-fastDone:
+				case <-raceCtx.Done():
+					timer.Stop()
+					return
+				}
+				timer.Stop()
+			}
+			if raceCtx.Err() != nil {
+				return
+			}
+			sess, err := l.dialSignaling(raceCtx, peerID, proto, secret, brokers)
+			if err != nil {
+				recordErr("signal", err)
+				return
+			}
+			claim(sess)
+		}()
+	}
+
+	allDone := make(chan struct{})
+	go func() {
+		allWG.Wait()
+		close(allDone)
+	}()
+
+	select {
+	case sess := <-winCh:
+		return sess, nil
+	case <-allDone:
+		select {
+		case sess := <-winCh:
+			return sess, nil
+		default:
+		}
+		winMu.Lock()
+		aErr := admitErr
+		winMu.Unlock()
+		if aErr != nil {
+			return nil, aErr
+		}
+		errMu.Lock()
+		msg := strings.Join(errs, "; ")
+		errMu.Unlock()
+		if msg != "" {
+			return nil, fmt.Errorf("net: dial %s failed (%s)", peerID, msg)
+		}
+		if dctx.Err() != nil {
+			return nil, fmt.Errorf("net: dial %s: %w", peerID, dctx.Err())
+		}
+		return nil, errors.New("net: dial failed")
+	}
+}
+
+// dialSignaling 走 PeerJS WS 信令 → WebRTC(ctl) → classic/ICE+(quic|hy2) 建立会话。
+func (l *Link) dialSignaling(dctx context.Context, peerID, proto, secret string, brokers []string) (Session, error) {
 	sc, shared, err := l.signalingFor(dctx, brokers)
 	if err != nil {
 		return nil, err
@@ -1033,9 +1281,6 @@ func (l *Link) Dial(ctx context.Context, peerID string, o DialOptions) (Session,
 	sess, err := l.handshakeDialer(dctx, e, ctl, proto, secret)
 	if err != nil {
 		return nil, err
-	}
-	if !l.admit(sess) {
-		return nil, errors.New("net: max peers reached")
 	}
 	ok = true
 	if !shared {
@@ -1167,7 +1412,7 @@ func (l *Link) handshakeDialer(ctx context.Context, e *rtcEntry, ctl *ctlChannel
 }
 
 // dialDirect 免信令直连 host:port（quic / hy2）。
-func (l *Link) dialDirect(ctx context.Context, addr, proto, secret string) (Session, error) {
+func (l *Link) dialDirect(ctx context.Context, peerID, addr, proto, secret string) (Session, error) {
 	raddr, err := stdnet.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("net: bad direct addr %q: %w", addr, err)
@@ -1180,7 +1425,11 @@ func (l *Link) dialDirect(ctx context.Context, addr, proto, secret string) (Sess
 	if err != nil {
 		return nil, err
 	}
-	meta := directMeta(proto)
+	sessPeer := peerID
+	if sessPeer == "" {
+		sessPeer = addr
+	}
+	meta := directMeta(proto, secret)
 	switch proto {
 	case "quic":
 		tr, qc, err := quicClient(ctx, uc, raddr, secret)
@@ -1189,7 +1438,7 @@ func (l *Link) dialDirect(ctx context.Context, addr, proto, secret string) (Sess
 			return nil, err
 		}
 		release := func() { _ = uc.Close() }
-		return newQUICSession(addr, meta, qc, tr, release), nil
+		return newQUICSession(sessPeer, meta, qc, tr, release), nil
 	case "hy2":
 		cli, err := hy2Dial(uc, raddr, secret, l.bw)
 		if err != nil {
@@ -1197,7 +1446,7 @@ func (l *Link) dialDirect(ctx context.Context, addr, proto, secret string) (Sess
 			return nil, err
 		}
 		release := func() { _ = uc.Close() }
-		return newHy2ClientSession(addr, meta, cli, release), nil
+		return newHy2ClientSession(sessPeer, meta, cli, release), nil
 	}
 	_ = uc.Close()
 	return nil, fmt.Errorf("net: direct dial does not support proto %q", proto)
@@ -1232,9 +1481,13 @@ func (l *Link) directLoop(ctx context.Context) {
 	}
 	l.direct = dl
 	l.mu.Unlock()
-	l.setAddr(l.advertisedAddr(udp.LocalAddr()))
+	var boundPort int
+	if ua, ok := udp.LocalAddr().(*stdnet.UDPAddr); ok {
+		boundPort = ua.Port
+	}
+	l.setAddrs(l.advertisedAddrs(udp.LocalAddr()), boundPort)
 	defer func() {
-		l.setAddr("")
+		l.setAddrs(nil, 0)
 		_ = udp.Close()
 	}()
 
@@ -1266,35 +1519,52 @@ func (l *Link) directLoop(ctx context.Context) {
 				peer = ra.String()
 			}
 			// tr 是多个直连会话共享的，交给会话的 tr 传 nil（Close 只关这条 QUIC 连接）。
-			if sess := newQUICSession(peer, directMeta("quic"), qc, nil, nil); l.admit(sess) {
+			if sess := newQUICSession(peer, directMeta("quic", l.cfg.Secret), qc, nil, nil); l.admit(sess) {
 				l.pushInbox(sess)
 			}
 		}
 	case "hy2":
 		inbox := make(chan Stream, 16)
 		var (
-			sessOnce sync.Once
-			srv      hyServer.Server
+			hyMu   sync.Mutex
+			active *hy2Session
+			srv    hyServer.Server
 		)
-		// 幽灵会话修复：以前在监听启动时立刻 newHy2ServerSession(l.Addr()) 塞 inbox，
-		// 导致任何 Accept 先拿到一个没对端、peer=l.Addr() 的假会话；改为首个通过口令校验的客户端连上时才建。
+		// 按需建会话且共享底层 hyServer.Server：前一个会话 Close() 不关闭 srv，
+		// 后续客户端连入并认证通过时自动创建新会话入队，避免首次断开后整个监听瘫痪。
 		onAuth := func(addr stdnet.Addr) {
 			peer := ""
 			if addr != nil {
 				peer = addr.String()
 			}
-			sessOnce.Do(func() {
-				sess := &hy2Session{
-					peerID: peer,
-					meta:   directMeta("hy2"),
-					srv:    srv,
-					inbox:  inbox,
-					done:   make(chan struct{}),
+			hyMu.Lock()
+			needNew := active == nil
+			if !needNew {
+				select {
+				case <-active.done:
+					needNew = true
+				default:
 				}
-				if l.admit(sess) {
-					l.pushInbox(sess)
-				}
-			})
+			}
+			if !needNew {
+				hyMu.Unlock()
+				return
+			}
+			sess := &hy2Session{
+				peerID:    peer,
+				meta:      directMeta("hy2", l.cfg.Secret),
+				srv:       srv,
+				sharedSrv: true,
+				inbox:     inbox,
+				done:      make(chan struct{}),
+			}
+			active = sess
+			hyMu.Unlock()
+			if l.admit(sess) {
+				l.pushInbox(sess)
+			} else {
+				_ = sess.Close()
+			}
 		}
 		srv, err = hy2NewServer(udp, cert, l.cfg.Secret, l.bw, inbox, onAuth)
 		if err != nil {
@@ -1304,34 +1574,84 @@ func (l *Link) directLoop(ctx context.Context) {
 		go func() { _ = srv.Serve() }()
 		select {
 		case <-ctx.Done():
-			_ = srv.Close()
 		case <-l.closing:
-			_ = srv.Close()
+		}
+		_ = srv.Close()
+		hyMu.Lock()
+		cur := active
+		hyMu.Unlock()
+		if cur != nil {
+			_ = cur.Close()
 		}
 	}
 }
 
-// advertisedAddr 决定 Addr() 报的 host:port：Config.DirectAddr 优先，否则取本机出口 IP + 绑定端口。
-func (l *Link) advertisedAddr(local stdnet.Addr) string {
+// advertisedAddrs 决定 Addr()/Addrs() 对外宣告的全部直连候选 host:port：
+// Config.DirectAddr 优先（支持逗号分隔多地址）；若显式绑定了具体 IP 则只宣告该 IP；
+// 若绑定 0.0.0.0 / ::（如默认 :0），则收集本机全部可用非回环网卡 IP（默认路由出口 IP 排首位）。
+func (l *Link) advertisedAddrs(local stdnet.Addr) []string {
 	if l.cfg.DirectAddr != "" {
-		return l.cfg.DirectAddr
+		return splitList(l.cfg.DirectAddr)
 	}
 	ua, ok := local.(*stdnet.UDPAddr)
 	if !ok {
-		return ""
+		return nil
 	}
-	host := ""
+	portStr := strconv.Itoa(ua.Port)
 	if ua.IP != nil && !ua.IP.IsUnspecified() {
-		host = ua.IP.String()
-	} else {
-		host = outboundIP()
+		return []string{stdnet.JoinHostPort(ua.IP.String(), portStr)}
 	}
-	return stdnet.JoinHostPort(host, strconv.Itoa(ua.Port))
+	ips := allLocalIPs()
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, stdnet.JoinHostPort(ip, portStr))
+	}
+	return out
 }
 
-func outboundIP() string {
-	ifaces, err := stdnet.Interfaces()
-	if err == nil {
+// defaultRouteIPv4 通过查本地路由表（UDP Dial 不发包）获取默认出口 IPv4。
+func defaultRouteIPv4() string {
+	c, err := stdnet.Dial("udp4", "192.0.2.1:80")
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	if ua, ok := c.LocalAddr().(*stdnet.UDPAddr); ok && ua.IP != nil {
+		if v4 := ua.IP.To4(); v4 != nil && !v4.IsLoopback() && !v4.IsLinkLocalUnicast() {
+			return v4.String()
+		}
+	}
+	return ""
+}
+
+// allLocalIPs 枚举本机全部可用的非回环、非链路本地 IP（顺序：默认路由 IPv4 → 其余 IPv4 → 全局 IPv6）。
+func allLocalIPs() []string {
+	var v4s, v6s []string
+	seen := make(map[string]struct{})
+	addV4 := func(ip string) {
+		if ip == "" {
+			return
+		}
+		if _, ok := seen[ip]; ok {
+			return
+		}
+		seen[ip] = struct{}{}
+		v4s = append(v4s, ip)
+	}
+	addV6 := func(ip string) {
+		if ip == "" {
+			return
+		}
+		if _, ok := seen[ip]; ok {
+			return
+		}
+		seen[ip] = struct{}{}
+		v6s = append(v6s, ip)
+	}
+
+	addV4(defaultRouteIPv4())
+
+	if ifaces, err := stdnet.Interfaces(); err == nil {
 		for _, iface := range ifaces {
 			if iface.Flags&stdnet.FlagUp == 0 || iface.Flags&stdnet.FlagLoopback != 0 {
 				continue
@@ -1342,16 +1662,22 @@ func outboundIP() string {
 			}
 			for _, a := range addrs {
 				ipn, ok := a.(*stdnet.IPNet)
-				if !ok {
+				if !ok || ipn.IP == nil || ipn.IP.IsLoopback() || ipn.IP.IsLinkLocalUnicast() || ipn.IP.IsLinkLocalMulticast() {
 					continue
 				}
-				if v4 := ipn.IP.To4(); v4 != nil && !v4.IsLoopback() && !v4.IsLinkLocalUnicast() {
-					return v4.String()
+				if v4 := ipn.IP.To4(); v4 != nil {
+					addV4(v4.String())
+				} else if ipn.IP.IsGlobalUnicast() {
+					addV6(ipn.IP.String())
 				}
 			}
 		}
 	}
-	return "127.0.0.1"
+	out := append(v4s, v6s...)
+	if len(out) == 0 {
+		return []string{"127.0.0.1"}
+	}
+	return out
 }
 
 // newPeerConn 构建针对多网络环境优化的 PeerConnection（pion/webrtc）。

@@ -1,10 +1,10 @@
-// invite.js — parse `p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>` (约定.md §3).
+// invite.js — parse `p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>&d=...` (约定.md §3).
 import { SdkError, ERR } from './errors.js'
 
 export const INVITE_SCHEME = 'p2pdrive'
 const NODE_ID_RE = /^[0-9a-f]{32}$/i
 
-/** parseInvite(uri) -> { nodeId, signal, token, direct, uri } ; 缺省字段为空串（与 Go identity.Invite 同义）。 */
+/** parseInvite(uri) -> { nodeId, signal, token, direct, directs, uri } ; 缺省字段为空串/空数组（与 Go identity.Invite 同义）。 */
 export function parseInvite(uri) {
   if (typeof uri !== 'string') throw new SdkError(ERR.INVITE, 'invite must be a string')
   const raw = uri.trim()
@@ -23,5 +23,14 @@ export function parseInvite(uri) {
     const v = u.searchParams.get(k)
     return v == null ? '' : v
   }
-  return { nodeId, signal: pick('s'), token: pick('t'), direct: pick('d'), uri: raw }
+  const seen = new Set()
+  const directs = []
+  for (const rawD of u.searchParams.getAll('d')) {
+    const d = rawD.trim()
+    if (!d || seen.has(d)) continue
+    seen.add(d)
+    directs.push(d)
+  }
+  const direct = directs.length > 0 ? directs[0] : ''
+  return { nodeId, signal: pick('s'), token: pick('t'), direct, directs, uri: raw }
 }
