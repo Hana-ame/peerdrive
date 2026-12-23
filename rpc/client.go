@@ -64,6 +64,9 @@ func (c *Client) Node() core.NodeInfo {
 	return n
 }
 
+// Peer 返回 hello 换来的对端节点信息（Node 的别名）。
+func (c *Client) Peer() core.NodeInfo { return c.Node() }
+
 // Scope 返回 hello 换来的共享范围（"all" 或 token 里的 scope）。
 func (c *Client) Scope() string { return c.scope }
 
