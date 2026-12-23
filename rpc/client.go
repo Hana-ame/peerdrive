@@ -48,9 +48,9 @@ func Dial(ctx context.Context, sess net.Session, o ClientOptions) (*Client, erro
 		_ = sess.Close()
 		return nil, err
 	}
-	if o.ExpectedNodeID != "" && res.Node.ID != o.ExpectedNodeID {
+	if o.ExpectedNodeID != "" && res.Node.NodeID != o.ExpectedNodeID {
 		_ = sess.Close()
-		return nil, core.E(core.ErrUnauthorized, "peer nodeID mismatch: got %s, want %s", res.Node.ID, o.ExpectedNodeID)
+		return nil, core.E(core.ErrUnauthorized, "peer nodeID mismatch: got %s, want %s", res.Node.NodeID, o.ExpectedNodeID)
 	}
 	c.node = res.Node
 	c.scope = res.Scope

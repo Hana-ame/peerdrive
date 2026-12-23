@@ -39,11 +39,11 @@ import (
 )
 
 const (
-	offerMetaPrefix    = "p2pd/1"
-	offerAuthMessage   = "p2pdrive/offer/v1"
-	defaultProto       = "quic"
-	defaultMaxPeers    = 16
-	defaultBandwidth   = 50 // Mbps（hy2 Brutal）
+	offerMetaPrefix      = "p2pd/1"
+	offerAuthMessage     = "p2pdrive/offer/v1"
+	defaultProto         = "quic"
+	defaultMaxPeers      = 16
+	defaultBandwidth     = 50 // Mbps（hy2 Brutal）
 	defaultDialTimeout   = 20 * time.Second
 	handshakeTimeout     = 20 * time.Second
 	dialSignalTimeout    = 15 * time.Second
