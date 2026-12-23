@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Hana-ame/peerdrive/core"
@@ -243,5 +245,38 @@ func TestPeerRegistryLiveClients(t *testing.T) {
 	reg.remove(sha, rc1)
 	if got := reg.liveClients(sha); len(got) != 0 {
 		t.Fatalf("after remove(rc1): liveClients = %v, want empty", got)
+	}
+}
+
+func TestPeerRegistryConcurrentAndEmpty(t *testing.T) {
+	reg := newPeerRegistry()
+	sha := core.Hash(strings.Repeat("b", 64))
+	ctx := context.Background()
+
+	if _, err := reg.Open(ctx, sha, 0); core.CodeOf(err) != core.ErrNotFound {
+		t.Fatalf("Open empty err = %v, want NOT_FOUND", err)
+	}
+	if _, err := reg.FetchManifest(ctx, sha); core.CodeOf(err) != core.ErrNotFound {
+		t.Fatalf("FetchManifest empty err = %v, want NOT_FOUND", err)
+	}
+	if _, err := reg.OpenChunk(ctx, sha, 0); core.CodeOf(err) != core.ErrNotFound {
+		t.Fatalf("OpenChunk empty err = %v, want NOT_FOUND", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				rc := reg.add(sha, &rpc.Client{})
+				_ = reg.liveClients(sha)
+				reg.remove(sha, rc)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := reg.liveClients(sha); len(got) != 0 {
+		t.Fatalf("after concurrent add/remove: liveClients = %d, want 0", len(got))
 	}
 }

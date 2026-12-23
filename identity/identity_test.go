@@ -356,3 +356,39 @@ func TestKeyLoadOrCreate(t *testing.T) {
 		t.Fatal("corrupt key file accepted")
 	}
 }
+
+func TestAdmitHelloDirectMeta(t *testing.T) {
+	g := NewGate(newTestKey(t), Policy{Secret: "pw"})
+
+	// 直连 PSK：带合法 auth= 与 direct=1，免 token 应放行且 ViaPSK=true。
+	metaPSK := "p2pd/1;proto=quic;auth=" + offerAuth(t, "pw") + ";direct=1"
+	caller, err := g.AdmitHello(metaPSK, "")
+	if err != nil {
+		t.Fatalf("AdmitHello direct PSK failed: %v", err)
+	}
+	if !caller.ViaPSK || caller.Scope != "all" {
+		t.Fatalf("direct PSK caller = %+v, want ViaPSK=true Scope=all", caller)
+	}
+
+	// 直连无 auth=：无 token 必须拒绝；带合法 token 必须放行且 ViaPSK=false。
+	metaNoAuth := "p2pd/1;proto=quic;direct=1"
+	if _, err := g.AdmitHello(metaNoAuth, ""); err == nil {
+		t.Fatal("direct session without auth or token accepted")
+	}
+	tok, err := g.IssueToken("colA", 0)
+	if err != nil {
+		t.Fatalf("IssueToken: %v", err)
+	}
+	caller, err = g.AdmitHello(metaNoAuth, tok)
+	if err != nil {
+		t.Fatalf("AdmitHello direct token failed: %v", err)
+	}
+	if caller.ViaPSK || caller.Scope != "colA" {
+		t.Fatalf("direct token caller = %+v, want ViaPSK=false Scope=colA", caller)
+	}
+
+	// 回归：旧版非法 ";direct"（缺 '='）即使带 Secret 也不能被当作 PSK 放行。
+	if _, err := g.AdmitHello("p2pd/1;proto=quic;direct", ""); err == nil {
+		t.Fatal("malformed ;direct without '=' accepted")
+	}
+}

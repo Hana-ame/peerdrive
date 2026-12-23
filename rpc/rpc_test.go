@@ -1037,3 +1037,46 @@ func (s *emptyLocalStore) Calls() int {
 	defer s.mu.Unlock()
 	return s.calls
 }
+
+func TestDialExpectedNodeID(t *testing.T) {
+	t.Run("match", func(t *testing.T) {
+		fx := newFixture()
+		cs, _, stop := startPair(t, fx, "p2pd/1;proto=classic")
+		defer func() { _ = stop() }()
+
+		cl, err := rpc.Dial(context.Background(), cs, rpc.ClientOptions{
+			Token:          "tokA",
+			ExpectedNodeID: "0123456789abcdef0123456789abcdef",
+		})
+		if err != nil {
+			t.Fatalf("Dial with matching ExpectedNodeID failed: %v", err)
+		}
+		defer cl.Close()
+		if cl.Peer().NodeID != "0123456789abcdef0123456789abcdef" {
+			t.Fatalf("Peer().NodeID = %q", cl.Peer().NodeID)
+		}
+	})
+
+	t.Run("mismatch", func(t *testing.T) {
+		fx := newFixture()
+		cs, _, stop := startPair(t, fx, "p2pd/1;proto=classic")
+		defer func() { _ = stop() }()
+
+		cl, err := rpc.Dial(context.Background(), cs, rpc.ClientOptions{
+			Token:          "tokA",
+			ExpectedNodeID: "ffffffffffffffffffffffffffffffff",
+		})
+		if err == nil {
+			_ = cl.Close()
+			t.Fatal("Dial succeeded despite mismatched ExpectedNodeID")
+		}
+		if core.CodeOf(err) != core.ErrUnauthorized {
+			t.Fatalf("err code = %q (%v), want UNAUTHORIZED", core.CodeOf(err), err)
+		}
+		select {
+		case <-cs.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("underlying session was not closed after ExpectedNodeID mismatch")
+		}
+	})
+}

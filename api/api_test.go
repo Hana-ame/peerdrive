@@ -11,8 +11,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -1081,5 +1083,100 @@ func TestConsoleStaticHosting(t *testing.T) {
 	rec = doJSON(t, sTok.Handler(), http.MethodGet, "/console/", "", loop, nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("legacy console without token status = %d, want 401", rec.Code)
+	}
+}
+
+func TestTransfersSameEntryNameAcrossCollections(t *testing.T) {
+	e := newTestEnv("")
+	h := e.srv.Handler()
+	const loop = "127.0.0.1:40017"
+	out := t.TempDir()
+
+	// 两个不同合集里存在同名文件 shared.bin，拉到同一输出目录时必须保留 <collection>/ 隔离，不能互相覆盖。
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"colA/shared.bin", "payload-A"},
+		{"colB/shared.bin", "payload-B"},
+	} {
+		e.remote.entry = core.Entry{Path: "shared.bin", Sha: shaOf(tc.body), Size: int64(len(tc.body))}
+		payload, err := json.Marshal(transferRequest{
+			URI:  "p2pdrive://" + testNodeID + "?d=127.0.0.1%3A9",
+			Path: tc.path,
+			Out:  out,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := doJSON(t, h, http.MethodPost, "/api/transfers", string(payload), loop, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/transfers %s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	e.tm.mu.Lock()
+	calls := append([]savedCall(nil), e.tm.saved...)
+	e.tm.mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("saved calls = %d, want 2", len(calls))
+	}
+	wantA := filepath.Join(out, "colA", "shared.bin")
+	wantB := filepath.Join(out, "colB", "shared.bin")
+	if calls[0].dst != wantA || calls[1].dst != wantB {
+		t.Fatalf("dsts = [%q, %q], want [%q, %q]", calls[0].dst, calls[1].dst, wantA, wantB)
+	}
+}
+
+func TestNodeAndTokenMultiDirectInvite(t *testing.T) {
+	wantAddrs := []string{"192.168.1.10:9000", "10.0.0.5:9000"}
+	s := New(Deps{
+		Key:  &fakeKey{id: testNodeID},
+		Gate: &fakeGate{},
+		NodeInfo: func() NodeStatus {
+			return NodeStatus{
+				Proto:       "quic",
+				Signal:      "wss://signal.example/peerjs",
+				DirectAddr:  wantAddrs[0],
+				DirectAddrs: wantAddrs,
+			}
+		},
+	})
+	h := s.Handler()
+	const loop = "127.0.0.1:40018"
+
+	rec := doJSON(t, h, http.MethodGet, "/api/node", "", loop, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/node status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var nr nodeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &nr); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(nr.DirectAddrs, wantAddrs) || nr.DirectAddr != wantAddrs[0] {
+		t.Fatalf("node directAddrs=%v directAddr=%q, want %v", nr.DirectAddrs, nr.DirectAddr, wantAddrs)
+	}
+	u, err := url.Parse(nr.Invite)
+	if err != nil {
+		t.Fatalf("parse node invite %q: %v", nr.Invite, err)
+	}
+	if got := u.Query()["d"]; !reflect.DeepEqual(got, wantAddrs) {
+		t.Fatalf("node invite d=%v, want %v (uri=%q)", got, wantAddrs, nr.Invite)
+	}
+
+	rec = doJSON(t, h, http.MethodPost, "/api/share/token", `{"scope":"colA","ttlSec":3600}`, loop, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/share/token status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var tr tokenResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &tr); err != nil {
+		t.Fatal(err)
+	}
+	u2, err := url.Parse(tr.URI)
+	if err != nil {
+		t.Fatalf("parse token invite %q: %v", tr.URI, err)
+	}
+	if got := u2.Query()["d"]; !reflect.DeepEqual(got, wantAddrs) {
+		t.Fatalf("token invite d=%v, want %v (uri=%q)", got, wantAddrs, tr.URI)
 	}
 }
