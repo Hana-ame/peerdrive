@@ -70,13 +70,17 @@ func (o *hy2Outbound) CheckUDP(*hyServer.RequestInfo, string) error {
 }
 
 // hy2Dial 在 pConn 上建 hysteria v2 客户端（BandwidthConfig = Brutal，单位 byte/s）。
-func hy2Dial(pConn stdnet.PacketConn, serverAddr stdnet.Addr, secret string, bwMbps int) (hyClient.Client, error) {
+// expect 非空时要求服务端 TLS 证书的 Ed25519 公钥派生 nodeID == expect（同 quic 的 verifyPeerCert）。
+func hy2Dial(pConn stdnet.PacketConn, serverAddr stdnet.Addr, secret string, bwMbps int, expect string) (hyClient.Client, error) {
 	bw := uint64(bwMbps) * 1024 * 1024 / 8
 	cli, _, err := hyClient.NewClient(&hyClient.Config{
-		ConnFactory:     &hy2ConnFactory{conn: pConn},
-		ServerAddr:      serverAddr,
-		Auth:            secret,
-		TLSConfig:       hyClient.TLSConfig{InsecureSkipVerify: true},
+		ConnFactory: &hy2ConnFactory{conn: pConn},
+		ServerAddr:  serverAddr,
+		Auth:        secret,
+		TLSConfig: hyClient.TLSConfig{
+			InsecureSkipVerify:    true, // 由 VerifyPeerCertificate 按节点身份校验自签证书
+			VerifyPeerCertificate: verifyPeerCert(expect),
+		},
 		BandwidthConfig: hyClient.BandwidthConfig{MaxTx: bw, MaxRx: bw},
 		FastOpen:        true,
 	})

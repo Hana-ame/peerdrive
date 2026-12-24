@@ -5,11 +5,20 @@
 // 对外只经本文件（api.go）暴露接口；不管字节、不管传输。
 package library
 
-import "github.com/Hana-ame/peerdrive/core"
+import (
+	"sync"
+
+	"github.com/Hana-ame/peerdrive/core"
+)
 
 // Library 是 dir 下的合集目录。
+// 合集 JSON 不做常驻缓存（写操作读改写走磁盘锁）；只缓存各 scope 的 allow 集合（sha 集合），
+// 以合集文件指纹（文件名+mtime+size）失效，见 share.go allowSetFor。
 type Library struct {
 	dir string
+
+	allowMu    sync.Mutex
+	allowCache map[string]allowEntry
 }
 
 // Open 打开（不存在则创建）dir：<dir>/collections/。
@@ -39,8 +48,22 @@ func (l *Library) SnapshotFor(scope string) (core.ShareSnapshot, error) {
 	return l.snapshotFor(scope)
 }
 
-// Allows 报告 scope 的共享快照里是否含该 sha。
-func (l *Library) Allows(scope string, sha core.Hash) bool { return l.allows(scope, sha) }
+// Allows 报告 scope 的共享面是否含该 sha：不在 scope 内 → (false, nil)；
+// scope 格式非法 / 合集缺失 / 合集 JSON 损坏 → (false, error)，保留 core 错误码。
+func (l *Library) Allows(scope string, sha core.Hash) (bool, error) { return l.allows(scope, sha) }
+
+// ValidScope 校验 scope 可用：""/"all" 通过；否则必须是 "col" 或 "col/prefix" 且合集存在。
+func (l *Library) ValidScope(scope string) error {
+	if scope == "" || scope == "all" {
+		return nil
+	}
+	spec, err := parseRoot(scope)
+	if err != nil {
+		return err
+	}
+	_, err = l.readCollection(spec.col)
+	return err
+}
 
 // ValidName 报告合集名是否合法：^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$。
 func ValidName(name string) bool { return validName(name) }

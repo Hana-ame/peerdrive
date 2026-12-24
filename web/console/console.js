@@ -347,8 +347,16 @@ $('ref-form').addEventListener('submit', async (ev) => {
 
 $('token-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
-  const scope = $('token-scope').value.trim() || 'all';
-  const ttlSec = Math.max(0, Math.trunc(Number($('token-ttl').value.trim() || '0')));
+  const scope = $('token-scope').value.trim();
+  const ttlSec = Math.trunc(Number($('token-ttl').value.trim() || '0'));
+  if (!scope) {
+    fail(new Error('scope 必填'));
+    return;
+  }
+  if (!(ttlSec >= 1)) {
+    fail(new Error('有效期必须 ≥ 1 秒'));
+    return;
+  }
   const btn = $('token-submit');
   btn.disabled = true;
   try {

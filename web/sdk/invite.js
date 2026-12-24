@@ -1,10 +1,10 @@
-// invite.js — parse `p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>&d=...` (约定.md §3).
+// invite.js — parse `p2pdrive://<nodeID>?s=<signal>&t=<token>&p=<proto>&d=<host:port>&d=...` (约定.md §3).
 import { SdkError, ERR } from './errors.js'
 
 export const INVITE_SCHEME = 'p2pdrive'
 const NODE_ID_RE = /^[0-9a-f]{32}$/i
 
-/** parseInvite(uri) -> { nodeId, signal, token, direct, directs, uri } ; 缺省字段为空串/空数组（与 Go identity.Invite 同义）。 */
+/** parseInvite(uri) -> { nodeId, signal, token, proto, direct, directs, uri } ; 缺省字段为空串/空数组（与 Go identity.Invite 同义）。 */
 export function parseInvite(uri) {
   if (typeof uri !== 'string') throw new SdkError(ERR.INVITE, 'invite must be a string')
   const raw = uri.trim()
@@ -32,5 +32,7 @@ export function parseInvite(uri) {
     directs.push(d)
   }
   const direct = directs.length > 0 ? directs[0] : ''
-  return { nodeId, signal: pick('s'), token: pick('t'), direct, directs, uri: raw }
+  // p= 是节点监听的传输协议（quic|hy2|classic）；浏览器只支持 classic（WebRTC），此字段仅作展示/诊断。
+  const proto = pick('p').trim().toLowerCase()
+  return { nodeId, signal: pick('s'), token: pick('t'), proto, direct, directs, uri: raw }
 }

@@ -9,7 +9,8 @@
 
 ## 接口
 - `New(Deps) *Server`；`Handler() http.Handler`；`Serve(ctx) error`（优雅关；非回环监听且 `Token==""` → 直接报错）
-- Deps 端口：`Key{NodeID}`、`Gate{IssueToken}`、`Store{Put,PutRef,Open}`、`Lib`（合集/`SafeDest`）、
+- Deps 端口：`Key{NodeID}`、`Gate{IssueToken}`、`Store{Put,PutRef,Open}`、`Lib`（合集/`SafeDest`，可选 `ScopeValidator{ValidScope}`）、
+  `TokenRevoke`（可选 `TokenRevoker{RevokeToken}`，`*identity.Gate` 直接满足）、
   `Transfer{Save,List,Cancel,Wait}`、`Remote{Resolve}`（D3 远端链路：ParseInvite→Dial→rpc hello→ShareGet→FindEntry）
 - 事件：`Hub`（`NewHub` / `Subscribe` / `Publish`，非阻塞，满则丢）；`Deps.Hub` 或 `Server.Hub()`
 - 鉴权：`Token!=""` → `Authorization: Bearer` 或 `?token=`（常量时间比较；`?token=` 成功一次后下发 `pd_admin` cookie，
@@ -19,6 +20,8 @@
 ## 路由
 - `GET /api/node` · `POST /api/ingest`（raw body + `?collection=&path=`；或 `Content-Type: application/json` 的 `{localPath,collection?,path?}`）
 - `GET /api/collections` · `GET/PUT/DELETE /api/collections/{name}` · `GET /api/collections/{name}/download?path=<entry-path>` · `POST /api/share/token`
+  - `POST /api/share/token` 入参 `{scope, ttlSec}`：`scope` 必填（不再默认 `all`，签发前经 `Lib.ValidScope` 校验）、`ttlSec` 必须 `1..315360000`（10 年，不再签发永不过期 token）；回包 `{token, uri}`（v2 token）。
+  - `POST /api/share/token/revoke` 入参 `{token}`：立即吊销（空 → 400，成功 → 204），之后该 token 的 hello 一律 401，持久化到 `<storage>/revoked-tokens.txt`。
   - 下载路由从 `Store.Open` 流式输出（CAS / ref / chunked manifest 透明兼容），强制 `Content-Disposition: attachment` + `application/octet-stream`，带 `Content-Length`、`Accept-Ranges: bytes`，支持 `HEAD` 和单段 `Range`（断点续传）；只读，不删除节点存储中的源文件
 - `GET/POST /api/transfers` · `GET/HEAD /api/transfers/{id}/download` · `DELETE /api/transfers/{id}` · `GET /api/events`（SSE，`data: {...}\n\n` + 25s `: ping`）
   - transfer 下载路由仅在任务 `state=done` 时读取 `dst` 文件流式输出（attachment + Range/HEAD），只读、不删除本地目标文件
@@ -29,10 +32,11 @@
 
 ## 接线（cmd/p2pdrive/serve.go）
 ```go
-api.New(api.Deps{Key: key, Gate: gate, Store: store, Lib: libAdapter{lib}, Transfer: tmAdapter{tm}, Remote: resolver,
+api.New(api.Deps{Key: key, Gate: gate, TokenRevoke: gate, Store: store, Lib: lib, Transfer: tmAdapter{tm}, Remote: resolver,
     NodeInfo: func() api.NodeStatus { ... }, Token: adminToken, ConsoleFS: consoleweb.FS})
 ```
-- `Key`/`Gate`/`Store`：`*identity.Key` / `*identity.Gate` / `*blob.Store` 直接满足端口，无需 adapter
+- `Key`/`Gate`/`Store`：`*identity.Key` / `*identity.Gate` / `*blob.Store` 直接满足端口，无需 adapter；`Gate` 同时满足 `TokenRevoker`
+- `Lib`：`apiLibrary{Library: lib}`（内嵌 `*library.Library`，自动满足 `ScopeValidator`）
 - `ConsoleFS`：从 [`web/console/embed.go`](../web/console/embed.go) 的 `console.FS` 注入内嵌管理台资源；测试可改用 `ConsoleDir`
 - `Lib`：adapter 转发 `SafeDest`；可选实现 `CollectionUpdatedAt(name) time.Time` 回填 `updatedAt`
 - `Transfer`：adapter 把 `transfer.Job`/`[]transfer.Job` 转成 `api.Job`/`[]api.Job`（字段同构，可直接转换）

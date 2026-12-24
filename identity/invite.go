@@ -13,8 +13,18 @@ type Invite struct {
 	NodeID  string   // 32 hex
 	Signal  string   // 可选，信令地址
 	Token   string   // 可选，share token
+	Proto   string   // 可选，节点监听的传输协议：quic | hy2 | classic（对应 p= 参数；缺省视作 "quic"）
 	Direct  string   // 可选，首个直连地址 host:port（兼容旧调用方）
 	Directs []string // 可选，全部直连候选地址（对应重复的 d= 参数）
+}
+
+// ValidProto 报告 s 是否是已知传输协议名（quic | hy2 | classic）。
+func ValidProto(s string) bool {
+	switch s {
+	case "quic", "hy2", "classic":
+		return true
+	}
+	return false
 }
 
 // AllDirects 返回去重保序的全部直连候选地址（合并 Directs 与 Direct）。
@@ -52,6 +62,9 @@ func (i Invite) String() string {
 	}
 	if i.Token != "" {
 		q.Set("t", i.Token)
+	}
+	if i.Proto != "" {
+		q.Set("p", i.Proto)
 	}
 	for _, d := range i.AllDirects() {
 		q.Add("d", d)
@@ -97,10 +110,15 @@ func ParseInvite(uri string) (Invite, error) {
 	if len(directs) > 0 {
 		firstDirect = directs[0]
 	}
+	proto := strings.ToLower(strings.TrimSpace(q.Get("p")))
+	if proto != "" && !ValidProto(proto) {
+		return Invite{}, core.E(core.ErrBadRequest, "bad invite")
+	}
 	return Invite{
 		NodeID:  host,
 		Signal:  q.Get("s"),
 		Token:   q.Get("t"),
+		Proto:   proto,
 		Direct:  firstDirect,
 		Directs: directs,
 	}, nil

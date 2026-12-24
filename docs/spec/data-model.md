@@ -17,11 +17,13 @@ ChunkManifestParams { "fileSha", "after", "limit" }
 ChunkManifestResult { "fileSha", "size", "chunkSize", "chunkCount", "chunks": [], "next" }
 ChunkOpenParams     { "fileSha", "idx" }
 ChunkOpenHeader     { "fileSha", "idx", "sha", "size" }
+ShareGetParams      { "after", "limit" }     // 可选；零值 = 整份快照
+ShareGetResult      { "snapshot": ShareSnapshot, "next"?: "..." }
 ```
 
 - `Hash` = 64 位小写 hex sha256，必须过 `core.ValidHash`。
 - `Entry.path`：相对合集根、`/` 分隔；禁止 `..`、绝对路径、反斜杠、盘符、Windows 保留名、尾随空格/点、控制字符（`library.ValidEntryPath`）。
-- 常量：`core.ChunkSize = 1 MiB`、`core.ChunkCaps = "chunk.v1"`、`core.ChunkManifestPageDefault = 256`、`core.ChunkManifestPageMax = 1024`。
+- 常量：`core.ChunkSize = 1 MiB`、`core.ChunkCaps = "chunk.v1"`、`core.ChunkManifestPageDefault = 256`、`core.ChunkManifestPageMax = 1024`、`core.SharePageCaps = "share.page.v1"`、`core.SharePageDefault = 512`、`core.SharePageMax = 2000`。
 - 分块规则：`file_sha` = 完整文件 sha256；`chunk_sha` = 片段 sha256；`off` 连续、`n > 0`，最后一块可小于 `chunkSize`；空文件 `size == 0, chunk_count == 0`（无 `file_chunk` 行）。
 
 ## 2. 磁盘布局（`--storage DIR`，默认 `$P2PDRIVE_STORAGE` 或 `~/.p2pdrive`）
@@ -33,6 +35,7 @@ ChunkOpenHeader     { "fileSha", "idx", "sha", "size" }
   blobs/<sha[:2]>/<sha>       chunk / 内容 CAS 文件（内容寻址）
   tmp/<rand>.part             Put 的临时文件 → 写完 rename
   collections/<name>.json     合集（原子写：tmp + rename）
+  revoked-tokens.txt          已吊销 share token 的 TokenID（每行一个，0600，tmp+rename 原子写）
   .lock                       合集锁文件
 ```
 
@@ -87,7 +90,11 @@ CREATE INDEX IF NOT EXISTS file_chunk_sha ON file_chunk(chunk_sha);
 
 - scope 语法：`all`（全量）| `col`（整个合集）| `col/prefix`（路径前缀，按路径段边界：`dir` 不命中 `dir2`）。
 - `version = sha256("scope=" + scope + "\n" + canonical JSON)[:16]`；canonical = collections 按 name 排序、entries 按 path 排序后的紧凑 JSON。
-- `library.Allows(scope, sha)`：sha 出现在该 scope 过滤后的快照里才放行；否则 `NOT_FOUND`。
+- `library.Allows(scope, sha)` 返回 `(bool, error)`：sha 出现在该 scope 过滤后的快照里 → `(true, nil)`；不在 → `(false, nil)`（RPC 层映射 `NOT_FOUND`）；scope 语法非法 / 合集缺失 / 合集 JSON 损坏 → `error` 并保留 `core` 错误码。
+- allow 集按 scope 缓存（`allowCache[scope] = {sig, set}`，上限 128 条，超限重建）：`sig` 来自廉价指纹（`all` = `collections/*.json` 的 name+mtime+size 串；单合集 = `stat` 该文件）；命中缓存时不读/不解析合集 JSON、不全表扫描 entries；合集增删或重写后指纹变化自动失效。
+- `library.ValidScope(scope)`：`""`/`all` 合法；否则 `parseRoot` 后读合集，缺失 `NOT_FOUND`、格式坏 `BAD_REQUEST`（`POST /api/share/token` 签发前调用）。
+- `POST /api/share/token` 只签发 v2 token：`scope` 必填、`ttlSec` 必须 `1..maxTokenTTLSec`（10 年）；`TokenID = hex(sha256(token))[:32]`，吊销集落在 `revoked-tokens.txt`。
+- `share.get` 分页：`core.PaginateShareSnapshot(snap, after, limit)` 按扁平 entry 序号切页，翻页时每页都重新 `SnapshotFor`（页间 version 变化由客户端重拉）。
 
 ## 6. 传输落盘状态（`transfer`）
 

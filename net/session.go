@@ -21,6 +21,8 @@ import (
 const ctlDataChannelLabel = "ctl"
 
 // ctlMsg 是 ctl 通道上的握手协商消息。
+// classic 握手的 init 还带身份绑定：ID=nodeID、PK=Ed25519 公钥(base64url)、
+// Fp=DTLS 证书 sha256 指纹(hex)、Sig=签名（见 identity.go 的 dtlsBindText）。
 type ctlMsg struct {
 	Type      string `json:"type"` // "init" | "cand" | "cand_end" | "error"
 	Proto     string `json:"proto,omitempty"`
@@ -29,6 +31,10 @@ type ctlMsg struct {
 	Pwd       string `json:"pwd,omitempty"`
 	Cand      string `json:"cand,omitempty"`
 	Error     string `json:"error,omitempty"`
+	ID        string `json:"id,omitempty"`
+	PK        string `json:"pk,omitempty"`
+	Fp        string `json:"fp,omitempty"`
+	Sig       string `json:"sig,omitempty"`
 }
 
 // ctlChannel 包住 "ctl" DataChannel：消息队列 + 打开通知 + 发送背压。

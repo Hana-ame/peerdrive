@@ -225,32 +225,28 @@ func (r *apiPeerResolver) Resolve(ctx context.Context, uri, path string) (api.Pe
 	if err != nil {
 		return api.PeerEntry{}, err
 	}
-	proto := r.proto
-	if proto == "" {
-		proto = "quic"
+	var (
+		link    *peernet.Link
+		sess    peernet.Session
+		lastErr error
+	)
+	for _, p := range dialProtoCandidates(r.proto, inv) {
+		if ctx.Err() != nil {
+			break
+		}
+		link, sess, lastErr = dialLink(ctx, inv, p, inv.Signal, r.secret)
+		if lastErr == nil {
+			break
+		}
 	}
-	link, err := peernet.New(peernet.Config{
-		PeerID: randomPeerID(),
-		Proto:  proto,
-		Signal: inv.Signal,
-		Secret: r.secret,
-	})
-	if err != nil {
-		return api.PeerEntry{}, err
+	if sess == nil {
+		if lastErr == nil {
+			lastErr = core.E(core.ErrInternal, "peer dial failed")
+		}
+		return api.PeerEntry{}, lastErr
 	}
 	cleanup := func() {
 		_ = link.Close()
-	}
-	sess, err := link.Dial(ctx, inv.NodeID, peernet.DialOptions{
-		Signal:  inv.Signal,
-		Proto:   proto,
-		Direct:  inv.Direct,
-		Directs: inv.AllDirects(),
-		Timeout: 20 * time.Second,
-	})
-	if err != nil {
-		cleanup()
-		return api.PeerEntry{}, err
 	}
 	cl, err := rpc.Dial(ctx, sess, rpc.ClientOptions{Token: inv.Token, ExpectedNodeID: inv.NodeID})
 	if err != nil {

@@ -37,8 +37,17 @@ type HelloResult struct {
 }
 
 // ShareGetResult 是 share.get 的成功回包。
+// Next 非空表示还有下一页（分页调用）：原样作为下一次 ShareGetParams.After 传回。
 type ShareGetResult struct {
 	Snapshot ShareSnapshot `json:"snapshot"`
+	Next     string        `json:"next,omitempty"`
+}
+
+// ShareGetParams 是 share.get 的入参。零值（缺省）= 整份快照（v1 行为，兼容旧客户端）；
+// 带 After 或 Limit 时按 entry 游标分页，见 PaginateShareSnapshot。
+type ShareGetParams struct {
+	After string `json:"after,omitempty"`
+	Limit int    `json:"limit,omitempty"`
 }
 
 // BlobOpenParams 是 blob.open 的入参；Off 缺省 0，N<=0 表示到末尾。

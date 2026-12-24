@@ -8,15 +8,9 @@ package net
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
-	"math/big"
 	stdnet "net"
 	"sync"
 	"time"
@@ -31,28 +25,8 @@ func quicSecretALPN(secret string) string {
 	return "p2pd-" + hex.EncodeToString(h[:8])
 }
 
-// generateSelfSignedCert 生成 quic / hy2 数据面用的 TLS 1.3 自签证书（ECDSA P-256）。
-func generateSelfSignedCert() (tls.Certificate, error) {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	template := x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "p2pd"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}, nil
-}
-
 // quicServerTLS 返回服务端 TLS 配置（ALPN = quicSecretALPN(secret)）。
+// cert 由 identity.Key.TLSCertificate 签发（Ed25519 公钥即节点身份）。
 func quicServerTLS(cert tls.Certificate, secret string) *tls.Config {
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -61,12 +35,14 @@ func quicServerTLS(cert tls.Certificate, secret string) *tls.Config {
 	}
 }
 
-// quicClientTLS 返回客户端 TLS 配置：自签证书 + InsecureSkipVerify，身份由 ALPN(secret) 验。
-func quicClientTLS(secret string) *tls.Config {
+// quicClientTLS 返回客户端 TLS 配置：InsecureSkipVerify + VerifyPeerCertificate。
+// 自签证书由 verifyPeerCert 校验：必须是自签 Ed25519 证书，且公钥派生的 nodeID == expect。
+func quicClientTLS(secret, expect string) *tls.Config {
 	return &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true,
-		NextProtos:         []string{quicSecretALPN(secret)},
+		MinVersion:            tls.VersionTLS13,
+		InsecureSkipVerify:    true, // 证书链不走系统根，由 verifyPeerCert 按节点身份校验
+		VerifyPeerCertificate: verifyPeerCert(expect),
+		NextProtos:            []string{quicSecretALPN(secret)},
 	}
 }
 
@@ -84,12 +60,12 @@ func defaultQUICConfig() *quic.Config {
 	}
 }
 
-// quicClient 在 pConn 上拨一条 QUIC 连接到 addr。
+// quicClient 在 pConn 上拨一条 QUIC 连接到 addr，并校验证书节点身份 == expect（"" = 不绑定身份）。
 // ICE 路径传 pConn.LocalAddr()（icePacketConn 的 WriteTo 忽略地址）；
 // 直连路径传对端 UDP 地址（pConn 是未 connect 的 *net.UDPConn，quic-go 用 WriteMsgUDP 发）。
-func quicClient(ctx context.Context, pConn stdnet.PacketConn, addr stdnet.Addr, secret string) (*quic.Transport, *quic.Conn, error) {
+func quicClient(ctx context.Context, pConn stdnet.PacketConn, addr stdnet.Addr, secret, expect string) (*quic.Transport, *quic.Conn, error) {
 	tr := &quic.Transport{Conn: pConn}
-	qc, err := tr.Dial(ctx, addr, quicClientTLS(secret), defaultQUICConfig())
+	qc, err := tr.Dial(ctx, addr, quicClientTLS(secret, expect), defaultQUICConfig())
 	if err != nil {
 		_ = tr.Close()
 		return nil, nil, err

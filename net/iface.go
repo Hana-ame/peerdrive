@@ -15,6 +15,7 @@ package net
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"log/slog"
 	"time"
@@ -55,6 +56,12 @@ type Config struct {
 	Authorize        func(offerMeta string) error // 注入：identity.Gate.CheckOffer；nil 时退化为 Secret 比对
 	OnEvent          func(Event)
 	Logger           *slog.Logger
+
+	// Cert 是节点身份绑定的 Ed25519 自签 TLS 证书（identity.Key.TLSCertificate 签发）：
+	// quic/hy2 服务端用它做 TLS 证书，classic 用它签 DTLS 指纹绑定。客户端校验证书公钥派生
+	// 的 nodeID 必须等于拨号目标的 peerID。
+	// 为 nil 时 New 生成一张临时随机 Ed25519 证书，并令 PeerID = 该临时身份的 nodeID。
+	Cert *tls.Certificate
 }
 
 // Event 是 Link 通过 OnEvent 上报的会话事件。

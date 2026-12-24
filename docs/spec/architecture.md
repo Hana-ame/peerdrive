@@ -18,10 +18,11 @@ L0 内核     core（类型+线上契约+错误码，只 import stdlib）
 
 ```
 cmd/p2pdrive
-  → identity.ParseInvite
-  → net.Link.Dial（PeerJS WS 信令 → ICE → quic/hy2/classic）→ Session
+  → identity.ParseInvite（可带 p=<quic|hy2|classic>）
+  → 按 --proto > invite p= > [quic, classic] 选协议：net.Link.Dial（PeerJS WS 信令 → ICE → quic/hy2/classic；
+    quic/hy2 按节点 Ed25519 证书公钥 === nodeID 校验，classic 校验 ctl init 的 DTLS 指纹签名）→ Session
   → rpc.Dial（hello：token 换 scope + caps）
-  → share.get → transfer.FindEntry → SafeDest
+  → share.get（对端声明 share.page.v1 时自动翻页合并）→ transfer.FindEntry → SafeDest
   → transfer.Manager.Save
       ├─ 对端 HasCap("chunk.v1")：注入 ChunkProvider → tryChunkSave
       │    → x.chunk.manifest（分页拼完整 manifest）
@@ -31,7 +32,8 @@ cmd/p2pdrive
            → blob.open(sha, off, n) 顺序读取 → .part 续传 → 整文件 sha256 → 原子 rename
 
 服务端鉴权点：
-  rpc: Library.Allows(scope, fileSha) 为假 → NOT_FOUND
+  rpc: Library.Allows(scope, fileSha) 为假 → NOT_FOUND；scope/合集配置错误保留原错误码
+       （allow 集按 scope + 合集文件指纹缓存，命中时不读盘解析）
        x.chunk.manifest / x.chunk.open（按 (fileSha, idx)）或 blob.open（透明拼装）
   blob: 解析 CAS 或 blob.ext_path（同 fd 校验 size/mtime，变化 → NOT_FOUND）或 file_manifest 分块
 ```
@@ -40,9 +42,9 @@ cmd/p2pdrive
 
 - **共享面唯一**：对外只返回 `ShareSnapshot`（`library.SnapshotFor(scope)`）；不暴露本地全量索引，不提供按裸 `chunk_sha` 查询的 RPC。
 - **存储**：`blobs/<sha[:2]>/<sha>` CAS + SQLite `blob` / `file_manifest` / `file_chunk`；默认 `ref` 零拷贝外部引用，`--copy` 分块写 CAS；未登记/源文件变化 → 404。
-- **线上协议**：一条流一个请求；核心 4 方法 `hello / share.get / blob.open / ping` 冻结；扩展 `x.chunk.manifest` / `x.chunk.open` + `hello.caps: "chunk.v1"`，协议仍 v1。
-- **传输**：`quic`（CLI 默认）、`hy2`（需 `--bandwidth`）、`classic`（浏览器 DataChannel，9 字节帧复用）；ICE 目前仅 STUN，无 TURN。
-- **身份与准入**：Ed25519 `nodeID` + 可选 PSK `secret` + HMAC share token；本地管理 API 默认 `127.0.0.1:7460`，非回环必须 `--admin-token`；P2P 直连 UDP 默认 `--listen :0`。
+- **线上协议**：一条流一个请求；核心 4 方法 `hello / share.get / blob.open / ping` 冻结；扩展 `x.chunk.manifest` / `x.chunk.open` + `hello.caps: "chunk.v1"`，`share.get` 可选 `after/limit` 游标分页 + `hello.caps: "share.page.v1"`，协议仍 v1。
+- **传输**：`quic`（CLI 默认）、`hy2`（需 `--bandwidth`）、`classic`（浏览器 DataChannel，9 字节帧复用）；invite `p=` 记录节点监听协议，拨号端按「显式 --proto > invite p= > quic→classic」选协议；ICE 目前仅 STUN，无 TURN。
+- **身份与准入**：Ed25519 `nodeID`（quic/hy2 用节点密钥签的 TLS 证书绑定、classic 用 DTLS 指纹签名绑定）+ 可选 PSK `secret` + HMAC share token（v2 派生密钥、有限 TTL、可单 token 吊销）+ 本地管理 API 默认 `127.0.0.1:7460`，非回环必须 `--admin-token`；P2P 直连 UDP 默认 `--listen :0`。
 - **传输状态**：`transfer.Manager` 每任务 1 goroutine + 并发槽（默认 2）；顺序路径只认 `.part` 字节数续传；分块路径认 `.part.state` 位图，状态缺失/不匹配即清空重来。
 
 更细的模块签名见 `docs/spec/modules.md`。

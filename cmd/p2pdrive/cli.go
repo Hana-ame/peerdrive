@@ -162,11 +162,17 @@ func cmdID(args []string) int {
 	fs := newFlagSet("id")
 	storage := fs.String("storage", defaultStorage(), "storage directory")
 	signal := fs.String("signal", defaultSignal(), "signaling URL for the invite uri (empty to omit)")
+	proto := fs.String("proto", "", "transport protocol written to the invite as p=: quic|hy2|classic (empty to omit)")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "p2pdrive id: unexpected argument %q\n", fs.Arg(0))
+		return exitUsage
+	}
+	p := strings.ToLower(strings.TrimSpace(*proto))
+	if p != "" && !identity.ValidProto(p) {
+		fmt.Fprintf(os.Stderr, "p2pdrive id: invalid --proto %q (want quic|hy2|classic)\n", *proto)
 		return exitUsage
 	}
 	key, err := identity.LoadOrCreateKey(filepath.Join(*storage, "node.key"))
@@ -175,7 +181,7 @@ func cmdID(args []string) int {
 		return exitError
 	}
 	nodeID := key.NodeID()
-	inv := identity.Invite{NodeID: nodeID, Signal: *signal}
+	inv := identity.Invite{NodeID: nodeID, Signal: *signal, Proto: p}
 	fmt.Printf("nodeID: %s\ninvite: %s\n", nodeID, inv.String())
 	return exitOK
 }
@@ -272,8 +278,9 @@ func cmdToken(args []string) int {
 	fs := newFlagSet("token")
 	storage := fs.String("storage", defaultStorage(), "storage directory")
 	scope := fs.String("scope", "", "share scope, e.g. colA or colA/dir")
-	ttl := fs.Duration("ttl", 24*time.Hour, "token lifetime (0 = never expires)")
+	ttl := fs.Duration("ttl", 24*time.Hour, "token lifetime (must be > 0; tokens never issued without expiry)")
 	signal := fs.String("signal", defaultSignal(), "signaling URL for the invite uri (empty to omit)")
+	proto := fs.String("proto", envDefault("P2PDRIVE_PROTO", ""), "transport protocol of the node, written to the invite as p=: quic|hy2|classic (empty to omit)")
 	var directs stringListFlag
 	fs.Var(&directs, "direct", "direct UDP address host:port for the invite uri (repeatable)")
 	if code, ok := parse(fs, args); !ok {
@@ -281,6 +288,15 @@ func cmdToken(args []string) int {
 	}
 	if *scope == "" {
 		fmt.Fprintln(os.Stderr, "p2pdrive token: --scope is required")
+		return exitUsage
+	}
+	if *ttl <= 0 {
+		fmt.Fprintln(os.Stderr, "p2pdrive token: --ttl must be > 0")
+		return exitUsage
+	}
+	p := strings.ToLower(strings.TrimSpace(*proto))
+	if p != "" && !identity.ValidProto(p) {
+		fmt.Fprintf(os.Stderr, "p2pdrive token: invalid --proto %q (want quic|hy2|classic)\n", *proto)
 		return exitUsage
 	}
 	key, err := identity.LoadOrCreateKey(filepath.Join(*storage, "node.key"))
@@ -294,7 +310,7 @@ func cmdToken(args []string) int {
 		fmt.Fprintf(os.Stderr, "p2pdrive token: %v\n", err)
 		return exitError
 	}
-	inv := identity.Invite{NodeID: key.NodeID(), Signal: *signal, Token: tok, Directs: []string(directs)}
+	inv := identity.Invite{NodeID: key.NodeID(), Signal: *signal, Proto: p, Token: tok, Directs: []string(directs)}
 	fmt.Printf("token: %s\ninvite: %s\n", tok, inv.String())
 	return exitOK
 }

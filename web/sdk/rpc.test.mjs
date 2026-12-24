@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { Mux } from './mux.js'
-import { RpcClient, ByteReader, BlobBodyReader, encodeMsg, PROTOCOL_VERSION, MAX_MSG, CHUNK_CAP } from './rpc.js'
+import { RpcClient, ByteReader, BlobBodyReader, encodeMsg, PROTOCOL_VERSION, MAX_MSG, CHUNK_CAP, SHARE_PAGE_CAP, SHARE_PAGE_DEFAULT } from './rpc.js'
 
 const NODE = '0123456789abcdef0123456789abcdef'
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -157,6 +157,73 @@ describe('rpc/RpcClient 4 方法', () => {
     })
     const client = new RpcClient(h.clientMux, {})
     assert.deepEqual(await client.shareGet(), snap)
+  })
+
+  it('share.get 分页：对端声明 share.page.v1 时按 next 自动翻页并按合集名合并', async () => {
+    const mk = (path) => ({ path, sha: 'c'.repeat(64), size: 1 })
+    const h = harness(async (req, st) => {
+      if (req.m === 'hello') {
+        await st.write(encodeMsg({ ok: true, node: { nodeId: NODE, proto: 'classic', caps: ['sha256', 'range', SHARE_PAGE_CAP] }, scope: 'all' }))
+        return
+      }
+      assert.equal(req.m, 'share.get')
+      if (!req.p.after) {
+        assert.equal(req.p.limit, SHARE_PAGE_DEFAULT)
+        await st.write(
+          encodeMsg({
+            ok: true,
+            snapshot: { version: 'v1', collections: [{ name: 'colA', entries: [mk('a/1')] }, { name: 'colB', entries: [mk('b/1')] }] },
+            next: '2',
+          }),
+        )
+      } else {
+        assert.equal(req.p.after, '2')
+        assert.equal(req.p.limit, SHARE_PAGE_DEFAULT)
+        await st.write(encodeMsg({ ok: true, snapshot: { version: 'v1', collections: [{ name: 'colB', entries: [mk('b/2')] }] }, next: '' }))
+      }
+    })
+    const client = new RpcClient(h.clientMux, {})
+    await client.hello()
+    const snap = await client.shareGet()
+    assert.equal(snap.version, 'v1')
+    assert.equal(snap.collections.length, 2)
+    assert.equal(snap.collections[0].name, 'colA')
+    assert.deepEqual(snap.collections[0].entries.map((e) => e.path), ['a/1'])
+    assert.equal(snap.collections[1].name, 'colB')
+    assert.deepEqual(snap.collections[1].entries.map((e) => e.path), ['b/1', 'b/2'])
+  })
+
+  it('share.get 分页：页间 version 变化 → 整体重拉；游标不前进 → ERR_PROTOCOL', async () => {
+    const mk = (path) => ({ path, sha: 'c'.repeat(64), size: 1 })
+    let n = 0
+    const h = harness(async (req, st) => {
+      if (req.m === 'hello') {
+        await st.write(encodeMsg({ ok: true, node: { nodeId: NODE, proto: 'classic', caps: [SHARE_PAGE_CAP] }, scope: 'all' }))
+        return
+      }
+      n += 1
+      if (n === 1) {
+        await st.write(encodeMsg({ ok: true, snapshot: { version: 'v1', collections: [{ name: 'col', entries: [mk('1')] }] }, next: '1' }))
+      } else if (n === 2) {
+        await st.write(encodeMsg({ ok: true, snapshot: { version: 'v2', collections: [{ name: 'col', entries: [mk('2')] }] }, next: '' }))
+      } else if (n === 3) {
+        await st.write(encodeMsg({ ok: true, snapshot: { version: 'v3', collections: [{ name: 'col', entries: [mk('3')] }] }, next: '' }))
+      } else if (n === 4) {
+        await st.write(encodeMsg({ ok: true, snapshot: { version: 'v3', collections: [{ name: 'col', entries: [mk('5')] }] }, next: '1' }))
+      } else {
+        // 游标不前进：after=1 时仍回 next=1。
+        await st.write(encodeMsg({ ok: true, snapshot: { version: 'v3', collections: [{ name: 'col', entries: [mk('6')] }] }, next: req.p.after }))
+      }
+    })
+    const client = new RpcClient(h.clientMux, {})
+    await client.hello()
+    const snap = await client.shareGet()
+    assert.equal(snap.version, 'v3')
+    assert.deepEqual(snap.collections[0].entries.map((e) => e.path), ['3'])
+    await assert.rejects(
+      () => client.shareGet(),
+      (e) => e.code === 'ERR_PROTOCOL' && /did not advance/.test(e.message),
+    )
   })
 
   it('blob.open：header 平铺 + 原始字节流（含 off/n 与分块）', async () => {

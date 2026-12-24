@@ -76,6 +76,15 @@ func runServe(ctx context.Context, f serveFlags) error {
 		return err
 	}
 	gate := identity.NewGate(key, identity.Policy{Secret: f.secret})
+	// 吊销集持久化：重启后已吊销的 token 仍然无效。
+	if err := gate.SetRevokedFile(filepath.Join(f.storage, "revoked-tokens.txt")); err != nil {
+		return err
+	}
+	// 节点 TLS 证书（Ed25519 自签）：传输层由证书公钥重算 nodeID 并比对，绑定节点身份。
+	nodeCert, err := key.TLSCertificate()
+	if err != nil {
+		return err
+	}
 	store, err := blob.Open(f.storage)
 	if err != nil {
 		return err
@@ -104,6 +113,7 @@ func runServe(ctx context.Context, f serveFlags) error {
 	}
 	link, err := peernet.New(peernet.Config{
 		PeerID:     key.NodeID(),
+		Cert:       &nodeCert,
 		Secret:     f.secret,
 		Signal:     f.signal,
 		Proto:      f.proto,
@@ -132,20 +142,21 @@ func runServe(ctx context.Context, f serveFlags) error {
 	})
 
 	apiSrv := api.New(api.Deps{
-		Key:      key,
-		Gate:     gate,
-		Store:    store,
-		Lib:      apiLibrary{Library: lib},
-		Transfer: apiTransfer{Manager: tm},
+		Key:         key,
+		Gate:        gate,
+		TokenRevoke: gate,
+		Store:       store,
+		Lib:         apiLibrary{Library: lib},
+		Transfer:    apiTransfer{Manager: tm},
 		Remote: &apiPeerResolver{
 			reg:    reg,
-			proto:  envDefault("P2PDRIVE_PULL_PROTO", "quic"),
+			proto:  envDefault("P2PDRIVE_PULL_PROTO", ""),
 			secret: f.secret,
 		},
 		NodeInfo: func() api.NodeStatus {
 			return api.NodeStatus{
 				Proto:       f.proto,
-				Caps:        []string{"sha256", "range", core.ChunkCaps},
+				Caps:        []string{"sha256", "range", core.ChunkCaps, core.SharePageCaps},
 				Signal:      f.signal,
 				DirectAddr:  link.Addr(),
 				DirectAddrs: link.Addrs(),

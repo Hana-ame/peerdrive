@@ -106,6 +106,16 @@ func New(cfg Config) (*Link, error) {
 	if !validProto(proto) {
 		return nil, fmt.Errorf("net: invalid proto %q (want quic|hy2|classic)", cfg.Proto)
 	}
+	if cfg.Cert == nil {
+		// 没注入节点证书 → 生成临时 Ed25519 身份；信令 id 必须等于该身份的 nodeID，
+		// 否则对端按 nodeID 校验证书时会拒绝（测试与一次性拨号端走这条路）。
+		cert, id, err := generateNodeCert()
+		if err != nil {
+			return nil, err
+		}
+		cfg.Cert = &cert
+		cfg.PeerID = id
+	}
 	maxPeers := cfg.MaxPeers
 	if maxPeers <= 0 {
 		maxPeers = defaultMaxPeers
@@ -192,7 +202,12 @@ func backoffDelay(attempt int, base, max time.Duration) time.Duration {
 
 func (l *Link) certificate() (tls.Certificate, error) {
 	l.certOnce.Do(func() {
-		l.cert, l.certErr = generateSelfSignedCert()
+		if l.cfg.Cert != nil {
+			l.cert = *l.cfg.Cert
+			return
+		}
+		c, _, err := generateNodeCert()
+		l.cert, l.certErr = c, err
 	})
 	return l.cert, l.certErr
 }
@@ -861,7 +876,13 @@ func (l *Link) handshakeListener(ctx context.Context, e *rtcEntry, ctl *ctlChann
 	}
 
 	if proto == "classic" {
-		if err := ctlSend(ctl, ctlMsg{Type: "init", Proto: proto}); err != nil {
+		// 对端（native dialer）带来的 DTLS 指纹绑定必须与其信令 id 一致；浏览器没带字段则跳过。
+		if err := verifyDTLSIdentity(e.pc, m, e.peer); err != nil {
+			_ = ctlSend(ctl, ctlMsg{Type: "error", Error: "identity mismatch"})
+			return nil, err
+		}
+		id, pk, fp, sig := l.dtlsIdentity(e.pc)
+		if err := ctlSend(ctl, ctlMsg{Type: "init", Proto: proto, ID: id, PK: pk, Fp: fp, Sig: sig}); err != nil {
 			return nil, err
 		}
 		release := func() { _ = e.pc.Close() }
@@ -1298,7 +1319,8 @@ func (l *Link) handshakeDialer(ctx context.Context, e *rtcEntry, ctl *ctlChannel
 		return nil, err
 	}
 	if proto == "classic" {
-		if err := ctlSend(ctl, ctlMsg{Type: "init", Proto: proto}); err != nil {
+		id, pk, fp, sig := l.dtlsIdentity(e.pc)
+		if err := ctlSend(ctl, ctlMsg{Type: "init", Proto: proto, ID: id, PK: pk, Fp: fp, Sig: sig}); err != nil {
 			return nil, err
 		}
 		m, err := ctlRead(ctx, ctl)
@@ -1312,6 +1334,11 @@ func (l *Link) handshakeDialer(ctx context.Context, e *rtcEntry, ctl *ctlChannel
 			if m.Proto != proto {
 				_ = ctlSend(ctl, ctlMsg{Type: "error", Error: "proto mismatch"})
 				return nil, fmt.Errorf("net: proto mismatch: local %s, peer %s", proto, m.Proto)
+			}
+			// 对端（节点）必须证明自己持有 e.peer 的 Ed25519 私钥，且指纹等于其 DTLS 证书。
+			if err := verifyDTLSIdentity(e.pc, m, e.peer); err != nil {
+				_ = ctlSend(ctl, ctlMsg{Type: "error", Error: "identity mismatch"})
+				return nil, err
 			}
 			release := func() { _ = e.pc.Close() }
 			return newClassicSession(e.peer, "", ctl, true, release), nil
@@ -1389,7 +1416,7 @@ func (l *Link) handshakeDialer(ctx context.Context, e *rtcEntry, ctl *ctlChannel
 
 	switch proto {
 	case "quic":
-		tr, qc, err := quicClient(ctx, pConn, pConn.LocalAddr(), secret)
+		tr, qc, err := quicClient(ctx, pConn, pConn.LocalAddr(), secret, e.peer)
 		if err != nil {
 			releaseNet()
 			return nil, err
@@ -1400,7 +1427,7 @@ func (l *Link) handshakeDialer(ctx context.Context, e *rtcEntry, ctl *ctlChannel
 		}
 		return newQUICSession(e.peer, "", qc, tr, release), nil
 	case "hy2":
-		cli, err := hy2Dial(pConn, pConn.LocalAddr(), secret, l.bw)
+		cli, err := hy2Dial(pConn, pConn.LocalAddr(), secret, l.bw, e.peer)
 		if err != nil {
 			releaseNet()
 			return nil, err
@@ -1432,7 +1459,7 @@ func (l *Link) dialDirect(ctx context.Context, peerID, addr, proto, secret strin
 	meta := directMeta(proto, secret)
 	switch proto {
 	case "quic":
-		tr, qc, err := quicClient(ctx, uc, raddr, secret)
+		tr, qc, err := quicClient(ctx, uc, raddr, secret, peerID)
 		if err != nil {
 			_ = uc.Close()
 			return nil, err
@@ -1440,7 +1467,7 @@ func (l *Link) dialDirect(ctx context.Context, peerID, addr, proto, secret strin
 		release := func() { _ = uc.Close() }
 		return newQUICSession(sessPeer, meta, qc, tr, release), nil
 	case "hy2":
-		cli, err := hy2Dial(uc, raddr, secret, l.bw)
+		cli, err := hy2Dial(uc, raddr, secret, l.bw, peerID)
 		if err != nil {
 			_ = uc.Close()
 			return nil, err

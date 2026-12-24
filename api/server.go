@@ -40,6 +40,16 @@ type TokenIssuer interface {
 	IssueToken(scope string, ttl time.Duration) (string, error)
 }
 
+// TokenRevoker revokes one issued share token immediately (identity.Gate satisfies it).
+type TokenRevoker interface {
+	RevokeToken(tok string) error
+}
+
+// ScopeValidator validates a scope before a token is issued for it (*library.Library satisfies it).
+type ScopeValidator interface {
+	ValidScope(scope string) error
+}
+
 // Store is the CAS port (*blob.Store satisfies it).
 type Store interface {
 	Put(r io.Reader) (core.Hash, int64, error)
@@ -108,9 +118,10 @@ type NodeStatus struct {
 
 // Deps is the constructor input for New.
 type Deps struct {
-	Key        Key               // node id (identity.Key)
-	Gate       TokenIssuer       // share token issuer (identity.Gate)
-	Store      Store             // CAS (blob.Store)
+	Key         Key            // node id (identity.Key)
+	Gate        TokenIssuer    // share token issuer (identity.Gate)
+	TokenRevoke TokenRevoker   // optional; share token revocation (identity.Gate)
+	Store       Store          // CAS (blob.Store)
 	Lib        Library           // collections / share (library.Library)
 	Transfer   TransferManager   // transfer jobs (transfer.Manager)
 	Remote     PeerResolver      // D3 remote chain (net + rpc + transfer)

@@ -5,13 +5,13 @@ import { parseInvite } from './invite.js'
 import { buildSignalUrl, Signaling } from './signal.js'
 import { establish, ctlHandshake, randomId } from './rtc.js'
 import { Mux } from './mux.js'
-import { RpcClient, CHUNK_CAP } from './rpc.js'
+import { RpcClient, CHUNK_CAP, SHARE_PAGE_CAP } from './rpc.js'
 import { SdkError, ERR } from './errors.js'
 import { Sha256, sha256Hex } from './sha256.js'
 import { saveStream, defaultSaveEnv } from './save.js'
 import { createResumeStore, stageToPart, exportStaged } from './resume.js'
 
-export { parseInvite, SdkError, buildSignalUrl, Mux, RpcClient, CHUNK_CAP }
+export { parseInvite, SdkError, buildSignalUrl, Mux, RpcClient, CHUNK_CAP, SHARE_PAGE_CAP }
 export { ctlHandshake, CTL_LABEL, CTL_INIT } from './rtc.js'
 export { Sha256, sha256Hex } from './sha256.js'
 export { saveStream } from './save.js'
