@@ -118,20 +118,20 @@ type NodeStatus struct {
 
 // Deps is the constructor input for New.
 type Deps struct {
-	Key         Key            // node id (identity.Key)
-	Gate        TokenIssuer    // share token issuer (identity.Gate)
-	TokenRevoke TokenRevoker   // optional; share token revocation (identity.Gate)
-	Store       Store          // CAS (blob.Store)
-	Lib        Library           // collections / share (library.Library)
-	Transfer   TransferManager   // transfer jobs (transfer.Manager)
-	Remote     PeerResolver      // D3 remote chain (net + rpc + transfer)
-	NodeInfo   func() NodeStatus // optional; nil → default caps
-	Token      string            // admin token; "" = loopback only
-	Addr       string            // Serve listen address; "" = DefaultAddr
-	Hub        *Hub              // optional; nil → New creates one (see Server.Hub)
-	ConsoleFS  fs.FS             // embedded web/console assets served at /; takes precedence over ConsoleDir
-	ConsoleDir string            // optional on-disk web/console fallback (tests / local dev); "" = disabled
-	Logger     *slog.Logger      // optional; nil → slog.Default()
+	Key         Key               // node id (identity.Key)
+	Gate        TokenIssuer       // share token issuer (identity.Gate)
+	TokenRevoke TokenRevoker      // optional; share token revocation (identity.Gate)
+	Store       Store             // CAS (blob.Store)
+	Lib         Library           // collections / share (library.Library)
+	Transfer    TransferManager   // transfer jobs (transfer.Manager)
+	Remote      PeerResolver      // D3 remote chain (net + rpc + transfer)
+	NodeInfo    func() NodeStatus // optional; nil → default caps
+	Token       string            // admin token; "" = loopback only
+	Addr        string            // Serve listen address; "" = DefaultAddr
+	Hub         *Hub              // optional; nil → New creates one (see Server.Hub)
+	ConsoleFS   fs.FS             // embedded web/console assets served at /; takes precedence over ConsoleDir
+	ConsoleDir  string            // optional on-disk web/console fallback (tests / local dev); "" = disabled
+	Logger      *slog.Logger      // optional; nil → slog.Default()
 }
 
 // Server serves the local API and, when a console FS/dir is set, the operator console.
