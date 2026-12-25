@@ -82,7 +82,11 @@ func hy2Dial(pConn stdnet.PacketConn, serverAddr stdnet.Addr, secret string, bwM
 			VerifyPeerCertificate: verifyPeerCert(expect),
 		},
 		BandwidthConfig: hyClient.BandwidthConfig{MaxTx: bw, MaxRx: bw},
-		FastOpen:        true,
+		// 关掉 Chrome 指纹伪装：parrot 的 uTLS ClientHello 的 signature_algorithms 不含 Ed25519，
+		// 无法验证节点 Ed25519 自签证书（服务端会回 handshake_failure）。关掉后走 Go 原生 ClientHello，
+		// 既支持 Ed25519 证书又能按 nodeID 校验对端身份。
+		QUICConfig: hyClient.QUICConfig{DisableChromeParrot: true},
+		FastOpen:   true,
 	})
 	if err != nil {
 		return nil, err
