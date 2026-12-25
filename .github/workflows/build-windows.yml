@@ -4,6 +4,10 @@ name: build-windows
 # 用于验证未发版分支上的 Windows 构建：gh workflow run build-windows.yml --ref <branch>
 on:
   workflow_dispatch:
+  # workflow_dispatch 只认默认分支上的工作流文件；非默认分支通过改本文件触发。
+  push:
+    paths:
+      - ".github/workflows/build-windows.yml"
 
 permissions:
   contents: read
