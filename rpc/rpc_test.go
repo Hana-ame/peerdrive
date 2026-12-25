@@ -100,19 +100,19 @@ func (l *fakeLib) SnapshotFor(scope string) (core.ShareSnapshot, error) {
 	return core.ShareSnapshot{Version: "0000000000000000", Collections: []core.Collection{}}, nil
 }
 
-func (l *fakeLib) Allows(scope string, sha core.Hash) bool {
+func (l *fakeLib) Allows(scope string, sha core.Hash) (bool, error) {
 	s, ok := l.snapshots[scope]
 	if !ok {
-		return false
+		return false, nil
 	}
 	for _, c := range s.Collections {
 		for _, e := range c.Entries {
 			if e.Sha == sha {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 type fakeStore struct {
@@ -326,8 +326,8 @@ func TestAllFourMethods(t *testing.T) {
 	if node.NodeID != "0123456789abcdef0123456789abcdef" || node.Proto != "classic" {
 		t.Fatalf("node = %+v", node)
 	}
-	if len(node.Caps) != 2 || node.Caps[0] != "sha256" || node.Caps[1] != "range" {
-		t.Fatalf("caps = %v, want default [sha256 range]", node.Caps)
+	if len(node.Caps) != 3 || node.Caps[0] != "sha256" || node.Caps[1] != "range" || node.Caps[2] != core.SharePageCaps {
+		t.Fatalf("caps = %v, want default [sha256 range %s]", node.Caps, core.SharePageCaps)
 	}
 	if cl.Scope() != "colA" {
 		t.Fatalf("scope = %q, want colA", cl.Scope())

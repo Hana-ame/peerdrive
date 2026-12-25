@@ -108,14 +108,14 @@
           <div class="form-row">
             <label>
               <span>scope</span>
-              <input type="text" id="token-scope" list="scope-list" value="all" autocomplete="off" required>
+              <input type="text" id="token-scope" list="scope-list" value="" placeholder="合集名 / 合集内路径前缀 / all" autocomplete="off" required>
               <datalist id="scope-list">
                 <option value="all"></option>
               </datalist>
             </label>
             <label>
-              <span>有效期（秒，0 = 不过期）</span>
-              <input type="number" id="token-ttl" min="0" step="1" value="3600">
+              <span>有效期（秒，必须 ≥ 1）</span>
+              <input type="number" id="token-ttl" min="1" step="1" value="3600" required>
             </label>
           </div>
           <p class="hint">scope 可写合集名（如 <code>media</code>）、合集内路径前缀（如 <code>media/movies</code>）或 <code>all</code>。</p>

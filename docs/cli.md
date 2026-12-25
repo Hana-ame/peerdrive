@@ -9,7 +9,7 @@
 | 命令 | 含义 | 改的是什么 |
 |---|---|---|
 | `ingest` | **把本地文件登记进某个合集（collection）**，建立 `文件路径 → sha256` 的条目（默认原地引用，不复制） | 本地 `blob.db` + `collections/<合集>.json` |
-| `token` | **签发一张带 scope 和有效期的访问令牌，并生成邀请 URI** | 无持久化改动；用 `node.key` 签名生成 token |
+| `token` | **签发一张带 scope 和有效期的访问令牌，并生成邀请 URI** | 无持久化改动；用 `node.key` 派生的 HMAC 子密钥签发 v2 token |
 
 简单记：
 
@@ -61,7 +61,9 @@ p2pdrive serve [flags]
 - 默认信令是公共 PeerJS（`wss://0.peerjs.com`，客户端自动拼 `/peerjs?key=peerjs...`）；信令只交换连接信息，文件数据仍走 P2P。公共云无 SLA 且与他人共享，正式使用可 `--signal` 或 `P2PDRIVE_SIGNAL` 换自建 PeerServer；隐私敏感场景可用 `--signal ""` 关闭信令（仅直连）。
 - ICE 目前只配置 STUN（上方 `--stun`），没有 TURN 中转；真实公网 NAT 穿透未做端到端验证。
 - `serve` 收到 Ctrl+C 后优雅关闭。
-- API 的 `P2PDRIVE_PULL_PROTO` 环境变量可选，用于 `/api/transfers` 远端拉取默认协议（默认 `quic`）。
+- 数据面身份绑定：`serve` 用 `<storage>/node.key` 签一张 Ed25519 自签 TLS 证书（`quic`/`hy2`），对端拨号时从证书公钥重算 nodeID 比对；`classic` 在 ctl 握手 init 里带 Ed25519 对 DTLS 指纹的签名。`/api/node` 与 `/api/share/token` 生成的 invite 会写入 `p=<本节点 --proto>`。
+- `POST /api/share/token` 要求显式 `scope`（非空且合集存在）和 `ttlSec`（`1..315360000`，不能为 0）；`POST /api/share/token/revoke` 按 token 原文立即吊销（吊销集持久化在 `<storage>/revoked-tokens.txt`，重启后仍生效）。
+- API 的 `P2PDRIVE_PULL_PROTO` 环境变量可选，用于 `/api/transfers` 远端拉取默认协议；为空时按被拉取 invite 的 `p=`，没有则先 `quic` 再 `classic`。
 
 ```bash
 # CLI 互传（quic）
@@ -82,15 +84,16 @@ p2pdrive serve --storage ./nodeA --api 0.0.0.0:7460 --admin-token 'change-me'
 ## 2. `p2pdrive id` —— 查看节点身份
 
 ```bash
-p2pdrive id [--signal URL] [--storage DIR]
+p2pdrive id [--signal URL] [--proto NAME] [--storage DIR]
 ```
 
 - 首次运行会在 `<storage>/node.key` 创建 Ed25519 节点密钥。
-- 输出 `nodeID` 和一个不带 token 的邀请 URI；`s` 参数默认取公共 PeerJS（`$P2PDRIVE_SIGNAL` 可覆盖），`--signal ""` 可省略 `s`。
+- 输出 `nodeID` 和一个不带 token 的邀请 URI；`s` 参数默认取公共 PeerJS（`$P2PDRIVE_SIGNAL` 可覆盖），`--signal ""` 可省略 `s`；`--proto` 非空时写入 `p=`（提示调用方这个节点用该协议监听）。
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `--signal URL` | `$P2PDRIVE_SIGNAL` 或 `wss://0.peerjs.com` | 写入邀请 URI 的信令地址；`--signal ""` 表示不写 `s` |
+| `--proto NAME` | 空 | 写入邀请 URI 的 `p=`：`quic`/`hy2`/`classic`；空表示省略（接收端按 `quic → classic` 回退）；非法值退出码 2 |
 | `--storage DIR` | `$P2PDRIVE_STORAGE` 或 `~/.p2pdrive` | 节点存储目录 |
 
 ```bash
@@ -157,42 +160,42 @@ p2pdrive ingest ./a.txt --storage ./nodeA --collection docs
 ## 4. `p2pdrive token` —— 签发 share token 和邀请 URI
 
 ```bash
-p2pdrive token --scope <scope> [--ttl DURATION] [--signal URL] [--storage DIR]
+p2pdrive token --scope <scope> [--ttl DURATION] [--signal URL] [--proto NAME] [--direct HOST:PORT ...] [--storage DIR]
 ```
 
-用 `<storage>/node.key` 签发自包含 HMAC token，并输出 token 和 `p2pdrive://` 邀请链接。
+用 `<storage>/node.key` 签发 v2 自包含 HMAC token（HMAC 子密钥从 seed 派生，与 Ed25519 签名密钥分离），并输出 token 和 `p2pdrive://` 邀请链接。
 
 | 参数 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
 | `--scope SCOPE` | 是 | — | 远程可见范围：`col`、`col/prefix` 或 `all`；例如 `media`、`media/movies` |
-| `--ttl DURATION` | 否 | `24h` | Go duration 语法（`30m`、`24h`、`168h`）；`0`（或负值）表示永不过期 |
+| `--ttl DURATION` | 否 | `24h` | Go duration 语法（`30m`、`24h`、`168h`）；**必须 > 0**（`<= 0` 退出码 2，不再签发永不过期 token） |
 | `--signal URL` | 否 | `$P2PDRIVE_SIGNAL` 或 `wss://0.peerjs.com`（公共 PeerJS） | 写入邀请 URI 的 `s` 参数；`--signal ""` 省略 `s`；也可在远端用 `--signal` 覆盖 |
+| `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或空 | 写入邀请 URI 的 `p=`（节点监听的协议：`quic`/`hy2`/`classic`）；空省略；非法值退出码 2 |
+| `--direct HOST:PORT` | 否 | 无 | 写入 `d=` 直连地址，可重复 |
 | `--storage DIR` | 否 | 通用默认值 | 节点存储目录（决定使用哪把 `node.key`） |
 
 输出：
 
 ```text
-token: <v1.xxx.yyy>
-invite: p2pdrive://<nodeID>?s=<signal>&t=<token>
+token: <v2.xxx.yyy>
+invite: p2pdrive://<nodeID>?s=<signal>&t=<token>&p=<proto>
 ```
 
 邀请 URI 字段：
 
-- `p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>`
-- `s` 信令地址；`t` share token；`d` 可选直连地址
-- CLI `token` 只生成 `s`（如果有）和 `t`，不生成 `d`；运行中的节点通过 API `/api/node` 或 `/api/share/token` 生成的 invite 会附带 `d`（如果直连地址可用）
+- `p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>&p=<proto>`
+- `s` 信令地址；`t` share token；`d` 可选直连地址（可重复）；`p` 可选，节点监听的传输协议（`quic`/`hy2`/`classic`），缺省视作 `quic`
+- CLI `token` 只生成 `s`（如果有）、`t`、`p`（如果 `--proto`/`$P2PDRIVE_PROTO` 非空）与 `d`；运行中的节点通过 API `/api/node` 或 `/api/share/token` 生成的 invite 会自动带 `p=<serve --proto>` 和可用直连地址
 - CLI `token` 不需要 `serve` 在跑；节点重启后同一 `node.key` 仍可校验该 token
+- 吊销：`POST /api/share/token/revoke` `{"token":"<token>"}` 立即作废（返回 204），之后该 token 的 hello 一律 `UNAUTHORIZED`，吊销集写 `<storage>/revoked-tokens.txt` 重启仍生效
 - 不要把 token 当作长期密码：它是 bearer 凭证，泄露后可按 scope 访问，建议使用最小 scope 和较短 TTL
 
 ```bash
 # 整个 media 合集，24 小时有效
 p2pdrive token --storage ./nodeA --scope media --ttl 24h
 
-# 只分享 media/movies 子目录，7 天有效
-p2pdrive token --storage ./nodeA --scope media/movies --ttl 168h
-
-# 永不过期（仅适合可信环境）
-p2pdrive token --storage ./nodeA --scope all --ttl 0
+# 只分享 media/movies 子目录，7 天有效，并告诉对端本节点用 classic
+p2pdrive token --storage ./nodeA --scope media/movies --ttl 168h --proto classic
 ```
 
 ---
@@ -209,7 +212,7 @@ p2pdrive ls <invite-uri> [--json] [--proto quic|hy2|classic] [--signal URL] [--s
 |---|---|---|---|
 | `<invite-uri>` | 是 | — | `p2pdrive://...` 邀请 URI |
 | `--json` | 否 | `false` | 输出 `{"snapshot": {...}}` 格式的 JSON |
-| `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议；必须与服务端一致（浏览器兼容服务端用 `classic`） |
+| `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或空 | 传输协议；空时用 invite 的 `p=`，都没有则先 `quic` 失败再回退 `classic`（显式指定时只用该协议） |
 | `--signal URL` | 否 | 空 | 覆盖邀请 URI 中的 `s` 信令地址 |
 | `--secret S` | 否 | `$P2PDRIVE_SECRET` 或空 | 节点级 PSK；连接启用 `--secret` 的 `quic` / `hy2` 节点时需与对端一致；`classic` 不使用该密钥 |
 
@@ -258,7 +261,7 @@ p2pdrive pull <invite-uri> <collection/entrypath> --out DIR [--proto quic|hy2|cl
 | `<invite-uri>` | 是 | — | `p2pdrive://...` 邀请 URI |
 | `<collection/entrypath>` | 是 | — | 条目路径，格式为 `合集名/合集内路径`，例如 `media/movies/movie.mkv`；可用 `ls` 查询 |
 | `--out DIR` | 否 | `.` | 落盘目录；实际文件保存到 `<out>/<collection>/<entry.Path>`，与显示的条目路径一致，例如 `--out ./dl` 保存 `media/movies/movie.mkv` 到 `./dl/media/movies/movie.mkv` |
-| `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或 `quic` | 传输协议，需与服务端一致 |
+| `--proto NAME` | 否 | `$P2PDRIVE_PROTO` 或空 | 传输协议；空时用 invite 的 `p=`，都没有则先 `quic` 失败再回退 `classic`（显式指定时只用该协议） |
 | `--signal URL` | 否 | 空 | 覆盖邀请 URI 中的 `s` 信令地址 |
 | `--secret S` | 否 | `$P2PDRIVE_SECRET` 或空 | 节点级 PSK；连接启用 `--secret` 的 `quic` / `hy2` 节点时需与对端一致；`classic` 不使用该密钥 |
 
@@ -353,10 +356,10 @@ p2pdrive segments <chunk_sha> --storage ./nodeA
 | `P2PDRIVE_STORAGE` | `serve/id/ingest/token/manifest/segments` | 默认 storage 目录 |
 | `P2PDRIVE_API` | `serve` | 默认 API 监听地址 |
 | `P2PDRIVE_SIGNAL` | `serve/token/id` | 覆盖默认信令地址（默认 `wss://0.peerjs.com`，公共 PeerJS） |
-| `P2PDRIVE_PROTO` | `serve/ls/pull` | 默认传输协议 |
+| `P2PDRIVE_PROTO` | `serve/token/id/ls/pull` | 默认传输协议（`token`/`id` 写入 invite `p=`；`ls`/`pull` 显式覆盖用） |
 | `P2PDRIVE_SECRET` | `serve/ls/pull` | 节点级 PSK |
 | `P2PDRIVE_ADMIN_TOKEN` | `serve` | API 管理员 token |
-| `P2PDRIVE_PULL_PROTO` | `serve` | API `/api/transfers` 远端拉取默认协议（默认 `quic`） |
+| `P2PDRIVE_PULL_PROTO` | `serve` | API `/api/transfers` 远端拉取默认协议；空时用 invite `p=`，否则 `quic → classic` 回退 |
 
 ### 完整例子：节点 A 分享给节点 B
 

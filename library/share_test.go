@@ -256,29 +256,87 @@ func TestAllows(t *testing.T) {
 	shaDir2D := mkEntry("dir2/d.txt", 4, 4).Sha
 	shaB := mkEntry("x.txt", 6, 6).Sha
 
-	if !l.Allows("colA/dir", shaDirA) {
-		t.Error("colA/dir should allow dir/a.txt")
+	allow := func(scope string, sha core.Hash) {
+		t.Helper()
+		ok, err := l.Allows(scope, sha)
+		if err != nil || !ok {
+			t.Errorf("Allows(%q) = %v, %v; want true, nil", scope, ok, err)
+		}
 	}
-	if l.Allows("colA/dir", shaDir2D) {
-		t.Error("colA/dir must not allow dir2/d.txt")
+	deny := func(scope string, sha core.Hash) {
+		t.Helper()
+		ok, err := l.Allows(scope, sha)
+		if err != nil || ok {
+			t.Errorf("Allows(%q) = %v, %v; want false, nil", scope, ok, err)
+		}
 	}
-	if !l.Allows("colA/dir2", shaDir2D) {
-		t.Error("colA/dir2 should allow dir2/d.txt")
+	wantErr := func(scope string, sha core.Hash, want core.ErrCode) {
+		t.Helper()
+		ok, err := l.Allows(scope, sha)
+		if ok || core.CodeOf(err) != want {
+			t.Errorf("Allows(%q) = %v, %v (code %s); want false, %s", scope, ok, err, core.CodeOf(err), want)
+		}
 	}
-	if !l.Allows("all", shaDirA) || !l.Allows("", shaB) {
-		t.Error("all/\"\" should allow every shared sha")
+
+	allow("colA/dir", shaDirA)
+	deny("colA/dir", shaDir2D)
+	allow("colA/dir2", shaDir2D)
+	allow("all", shaDirA)
+	allow("", shaB)
+	deny("colB", shaDirA)
+	deny("colA/dir", core.Hash(strings.Repeat("0", 64)))
+	// 合集缺失 / scope 非法不再吞成 false：保留错误码（rpc 层据此区分 NOT_FOUND 与配置错误）。
+	wantErr("missing", shaDirA, core.ErrNotFound)
+	wantErr("bad scope!", shaDirA, core.ErrBadRequest)
+}
+
+// TestAllowsCacheInvalidation：缓存命中后合集被改写，allow 集必须随文件指纹变化重建。
+func TestAllowsCacheInvalidation(t *testing.T) {
+	l := newFixture(t)
+	oldSha := mkEntry("other.txt", 5, 5).Sha
+	if ok, err := l.Allows("colA", oldSha); err != nil || !ok {
+		t.Fatalf("Allows(colA, old) = %v, %v; want true, nil", ok, err)
 	}
-	if l.Allows("colB", shaDirA) {
-		t.Error("colB must not allow colA's sha")
+	if ok, err := l.Allows("all", oldSha); err != nil || !ok {
+		t.Fatalf("Allows(all, old) = %v, %v; want true, nil", ok, err)
 	}
-	if l.Allows("missing", shaDirA) {
-		t.Error("missing collection must not allow")
+	e := mkEntry("dir/new.txt", 99, 99)
+	if _, err := l.AddEntry("colA", e); err != nil {
+		t.Fatalf("AddEntry: %v", err)
 	}
-	if l.Allows("bad scope!", shaDirA) {
-		t.Error("invalid scope must not allow")
+	if ok, err := l.Allows("colA", e.Sha); err != nil || !ok {
+		t.Fatalf("Allows(colA, new) = %v, %v; want true, nil after cache invalidation", ok, err)
 	}
-	if l.Allows("colA/dir", core.Hash(strings.Repeat("0", 64))) {
-		t.Error("unknown sha must not be allowed")
+	if ok, err := l.Allows("all", e.Sha); err != nil || !ok {
+		t.Fatalf("Allows(all, new) = %v, %v; want true, nil after cache invalidation", ok, err)
+	}
+	// 删除合集后 colA scope 的 allow 查询返回 NOT_FOUND（不再静默 false）。
+	if err := l.DeleteCollection("colA"); err != nil {
+		t.Fatalf("DeleteCollection: %v", err)
+	}
+	if ok, err := l.Allows("colA", oldSha); ok || core.CodeOf(err) != core.ErrNotFound {
+		t.Fatalf("Allows(colA after delete) = %v, %v; want false, NOT_FOUND", ok, err)
+	}
+	if ok, err := l.Allows("all", e.Sha); err != nil || ok {
+		t.Fatalf("Allows(all, deleted) = %v, %v; want false, nil", ok, err)
+	}
+}
+
+// TestValidScope：""/all 通过；存在的合集（可带 prefix）通过；非法格式 BAD_REQUEST；缺失 NOT_FOUND。
+func TestValidScope(t *testing.T) {
+	l := newFixture(t)
+	for _, scope := range []string{"", "all", "colA", "colA/dir", "colA/dir/sub"} {
+		if err := l.ValidScope(scope); err != nil {
+			t.Errorf("ValidScope(%q) = %v, want nil", scope, err)
+		}
+	}
+	if err := l.ValidScope("missing"); core.CodeOf(err) != core.ErrNotFound {
+		t.Errorf("ValidScope(missing) code = %s, want NOT_FOUND", core.CodeOf(err))
+	}
+	for _, scope := range []string{"bad scope!", "colA/", "colA//x"} {
+		if err := l.ValidScope(scope); core.CodeOf(err) != core.ErrBadRequest {
+			t.Errorf("ValidScope(%q) code = %s, want BAD_REQUEST", scope, core.CodeOf(err))
+		}
 	}
 }
 

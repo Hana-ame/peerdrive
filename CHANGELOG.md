@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased · 2026-12-25
+
+### Security（review 收口）
+
+- **节点身份绑定到传输层**：`identity.Key.TLSCertificate()` 用节点 Ed25519 密钥签自签 TLS 证书；quic / hy2 服务端使用 `net.Config.Cert`，客户端 `VerifyPeerCertificate` 由对端证书公钥重算 nodeID 必须等于拨号目标（`net/identity.go`）；classic 的 ctl `init` 增加 `{id, pk, fp, sig}`，`sig = Ed25519.Sign(sk, "p2pdrive/dtls/v1|<nodeID>|<fp>")`，对端校验签名、nodeID 与实测对端 DTLS 证书 sha256 指纹。`net.New` 在 `Cert == nil` 时生成临时随机 Ed25519 身份并按之重算 `PeerID`（测试/一次性拨号端）；`identity.NewEphemeralKey()`。
+- **share token v2**：`IssueToken` 只发 v2，HMAC 子密钥从 seed 派生（`HMAC-SHA256(seed, "p2pdrive/token-key/v2")`）与 Ed25519 签名分离；`scope` 为空或 `ttl <= 0` 返回 `BAD_REQUEST`（不再发永不过期 token）；校验只读兼容 v1（`e=0` 仅 v1 接受）。新增 `TokenID`（`hex(sha256(token))[:32]`）、`Gate.RevokeToken` / `SetRevokedFile`，`VerifyToken` 含吊销检查；`serve` 把吊销集持久化到 `<storage>/revoked-tokens.txt`。
+- **管理 API 默认值收紧**：`POST /api/share/token` 的 `scope` 必填（不再默认 `all`）且签发前经 `library.ValidScope` 校验（合集必须存在）；`ttlSec` 必须 `1..maxTokenTTLSec`（10 年）；新增 `POST /api/share/token/revoke` `{token}`（空 400、成功 204）；管理台分享表单同步改为 scope 必填、有效期 ≥ 1 秒。
+- **invite 带协议**：`identity.Invite` 增加 `Proto`（`p=` 参数，小写 `quic|hy2|classic`，非法 → `BAD_REQUEST`，`ValidProto`）；`buildInvite` 写入运行节点的 `proto`；`id` / `token` 新增 `--proto`；`ls` / `pull` / 管理台出站拉取按「显式 `--proto` > invite `p=` > `quic → classic` 回退」选协议（`dialProtoCandidates`，`apiPeerResolver` 同步）。
+
+### Added
+
+- **`share.get` 游标分页**（仍是 v1，caps `share.page.v1`）：`core.ShareGetParams{After, Limit}` / `ShareGetResult.Next` / `PaginateShareSnapshot`；默认 512、最大 2000 条，游标为已返回 entry 条数，非法游标 `BAD_REQUEST`；零参数仍是整份快照（v1 兼容）。`rpc.NewServer` 始终声明 `share.page.v1`（默认 caps 变 `["sha256","range","share.page.v1"]`，有 `ChunkStore` 时 `["sha256","range","chunk.v1","share.page.v1"]`）；`rpc.Client.ShareGet` 与 Web SDK `rpc.js shareGet()` 自动翻页并按合集名合并（页间 version 漂移重拉 ≤3 次，游标不前进报错）。
+- **`Allows` 语义与缓存**：`library.Allows(scope, sha) (bool, error)` —— 不在 scope 返回 `(false, nil)`，scope 非法 / 合集缺失 / JSON 损坏返回 error 并保留错误码；`rpc` 新增 `checkAllow`（不再一律吞成 `NOT_FOUND`）。`library` 新增 `ValidScope` 与按 scope 的 allow 集缓存（`allowCache`，指纹 = 合集文件 name/mtime/size，命中零 JSON 解析/零全表扫描，上限 128 条）。
+- 测试：`core/sharepage_test.go`、`rpc/sharepage_test.go`、`library/share_test.go`（Allows 缓存失效 / ValidScope）、`identity/identity_test.go`（非正 TTL、v1 兼容、吊销、`p=`、TLS 证书）、`api/api_test.go`（token 校验与吊销、invite `p=`）。
+
+### Removed
+
+- 删除 `web/console-pages/`（Pages 静态控制台及其构建脚本）、`web/sdk/console-pages.test.mjs`、`.github/workflows/pages.yml`、`TODO/gh-pages-resume.md`；清理 README / STATUS / docs / 模块 README / `约定.md` 中相关引用；网页端统一为 `web/panel/panel.html` 与本地管理台 `web/console/`。
+
+### 说明
+
+- 协议版本仍为 `1`；核心 4 方法 `hello / share.get / blob.open / ping` 与 `ShareSnapshot` 结构未改（`share.get` 仅新增可选入参/可选 `next` 字段）。
+- ingest 默认 `ref` 原地引用行为保持不变（不改为默认 `--copy`）。
+
 ## Unreleased · 2026-12-23
 
 ### Added

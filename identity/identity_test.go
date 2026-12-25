@@ -1,7 +1,9 @@
 package identity
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"os"
@@ -33,9 +35,12 @@ func offerAuth(t *testing.T, secret string) string {
 func TestTokenIssueVerify(t *testing.T) {
 	key := newTestKey(t)
 	g := NewGate(key, Policy{})
-	tok, err := g.IssueToken("all", 0)
+	tok, err := g.IssueToken("all", time.Hour)
 	if err != nil {
 		t.Fatalf("IssueToken: %v", err)
+	}
+	if !strings.HasPrefix(tok, tokenVersion+".") {
+		t.Fatalf("token = %q, want %s. prefix", tok, tokenVersion)
 	}
 	caller, err := g.VerifyToken(tok)
 	if err != nil {
@@ -46,37 +51,64 @@ func TestTokenIssueVerify(t *testing.T) {
 	}
 }
 
-func TestTokenNoExpiry(t *testing.T) {
+func TestTokenRejectNonPositiveTTL(t *testing.T) {
 	key := newTestKey(t)
 	g := NewGate(key, Policy{})
-	// ttl <= 0 永不过期（e=0）；负值同样按 e=0 处理。
-	tok, err := g.IssueToken("read", -time.Second)
-	if err != nil {
-		t.Fatalf("IssueToken: %v", err)
+	for _, d := range []time.Duration{0, -time.Second} {
+		if _, err := g.IssueToken("read", d); err == nil {
+			t.Fatalf("IssueToken(ttl=%v) accepted, want error", d)
+		}
 	}
-	if _, err := g.VerifyToken(tok); err != nil {
-		t.Fatalf("non-expiring token rejected: %v", err)
+	if _, err := g.IssueToken("", time.Hour); err == nil {
+		t.Fatal("IssueToken(scope=\"\") accepted, want error")
+	}
+}
+
+// TestTokenLegacyV1 旧 v1 token（seed 直接做 key、e=0 永不过期）仍能通过校验（只读兼容）。
+func TestTokenLegacyV1(t *testing.T) {
+	key := newTestKey(t)
+	g := NewGate(key, Policy{})
+	payload := []byte(`{"s":"read","e":0}`)
+	mac := hmacSHA256(key.seed, []byte(tokenMsgV1+string(payload)))
+	tok := tokenVersionV1 + "." +
+		base64.RawURLEncoding.EncodeToString(payload) + "." +
+		base64.RawURLEncoding.EncodeToString(mac[:16])
+	caller, err := g.VerifyToken(tok)
+	if err != nil {
+		t.Fatalf("legacy v1 token rejected: %v", err)
+	}
+	if caller.Scope != "read" {
+		t.Fatalf("caller = %+v", caller)
 	}
 }
 
 func TestTokenExpired(t *testing.T) {
 	key := newTestKey(t)
 	g := NewGate(key, Policy{})
-	// 手工拼一个 e=过去时间 的合法签名 token。
+	// 手工拼一个 e=过去时间 的合法 v2 签名 token。
 	payload := []byte(`{"s":"all","e":1000000000}`)
-	mac := hmacSHA256(key.seed, []byte(tokenMsg+string(payload)))
+	mac := hmacSHA256(tokenKey(key), []byte(tokenMsgV2+string(payload)))
 	tok := tokenVersion + "." +
 		base64.RawURLEncoding.EncodeToString(payload) + "." +
 		base64.RawURLEncoding.EncodeToString(mac[:16])
 	if _, err := g.VerifyToken(tok); err == nil {
 		t.Fatal("expired token accepted")
 	}
+	// v2 的 e=0 也不接受（只有旧 v1 兼容永不过期）。
+	payload0 := []byte(`{"s":"all","e":0}`)
+	mac0 := hmacSHA256(tokenKey(key), []byte(tokenMsgV2+string(payload0)))
+	tok0 := tokenVersion + "." +
+		base64.RawURLEncoding.EncodeToString(payload0) + "." +
+		base64.RawURLEncoding.EncodeToString(mac0[:16])
+	if _, err := g.VerifyToken(tok0); err == nil {
+		t.Fatal("v2 token with e=0 accepted")
+	}
 }
 
 func TestTokenTamperedPayload(t *testing.T) {
 	key := newTestKey(t)
 	g := NewGate(key, Policy{})
-	tok, _ := g.IssueToken("all", 0)
+	tok, _ := g.IssueToken("all", time.Hour)
 	parts := strings.Split(tok, ".")
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
@@ -93,7 +125,7 @@ func TestTokenTamperedPayload(t *testing.T) {
 func TestTokenTamperedMAC(t *testing.T) {
 	key := newTestKey(t)
 	g := NewGate(key, Policy{})
-	tok, _ := g.IssueToken("all", 0)
+	tok, _ := g.IssueToken("all", time.Hour)
 	parts := strings.Split(tok, ".")
 	mac := []byte(parts[2])
 	if mac[0] == 'A' {
@@ -110,13 +142,13 @@ func TestTokenTamperedMAC(t *testing.T) {
 func TestTokenMalformed(t *testing.T) {
 	key := newTestKey(t)
 	g := NewGate(key, Policy{})
-	tok, _ := g.IssueToken("all", 0)
+	tok, _ := g.IssueToken("all", time.Hour)
 	parts := strings.Split(tok, ".")
 	bad := []string{
-		"v1." + parts[1],                  // 缺段
-		"v1." + parts[1] + ".b.c",         // 多段
-		"v2." + parts[1] + "." + parts[2], // 前缀错
-		"v1.!!!." + parts[2],              // payload 解码失败
+		"v2." + parts[1],                  // 缺段
+		"v2." + parts[1] + ".b.c",         // 多段
+		"v9." + parts[1] + "." + parts[2], // 前缀错
+		"v2.!!!." + parts[2],              // payload 解码失败
 	}
 	for _, b := range bad {
 		if _, err := g.VerifyToken(b); err == nil {
@@ -130,9 +162,53 @@ func TestTokenWrongKey(t *testing.T) {
 	g := NewGate(key, Policy{})
 	other := newTestKey(t)
 	gOther := NewGate(other, Policy{})
-	tok, _ := g.IssueToken("all", 0)
+	tok, _ := g.IssueToken("all", time.Hour)
 	if _, err := gOther.VerifyToken(tok); err == nil {
 		t.Fatal("token signed by another key accepted")
+	}
+}
+
+// TestTokenRevoke 吊销后 verify 立即失败；吊销集落盘，可由新 Gate 重新载入。
+func TestTokenRevoke(t *testing.T) {
+	key := newTestKey(t)
+	revFile := filepath.Join(t.TempDir(), "revoked.txt")
+	g := NewGate(key, Policy{})
+	if err := g.SetRevokedFile(revFile); err != nil {
+		t.Fatalf("SetRevokedFile: %v", err)
+	}
+	tok, err := g.IssueToken("colA", time.Hour)
+	if err != nil {
+		t.Fatalf("IssueToken: %v", err)
+	}
+	other, _ := g.IssueToken("colB", time.Hour)
+	if _, err := g.VerifyToken(tok); err != nil {
+		t.Fatalf("VerifyToken before revoke: %v", err)
+	}
+	if err := g.RevokeToken(tok); err != nil {
+		t.Fatalf("RevokeToken: %v", err)
+	}
+	if _, err := g.VerifyToken(tok); err == nil {
+		t.Fatal("revoked token accepted")
+	}
+	if _, err := g.VerifyToken(other); err != nil {
+		t.Fatalf("unrelated token rejected after revoke: %v", err)
+	}
+	if _, err := g.AdmitHello("", tok); err == nil {
+		t.Fatal("revoked token admitted at hello")
+	}
+	// 重启：新 Gate 从同一文件载入吊销集。
+	g2 := NewGate(key, Policy{})
+	if err := g2.SetRevokedFile(revFile); err != nil {
+		t.Fatalf("SetRevokedFile (reload): %v", err)
+	}
+	if _, err := g2.VerifyToken(tok); err == nil {
+		t.Fatal("revoked token accepted after reload")
+	}
+	if _, err := g2.VerifyToken(other); err != nil {
+		t.Fatalf("unrelated token rejected after reload: %v", err)
+	}
+	if err := g.RevokeToken(""); err == nil {
+		t.Fatal("empty token revoked, want error")
 	}
 }
 
@@ -140,7 +216,8 @@ func TestInviteRoundtripFull(t *testing.T) {
 	in := Invite{
 		NodeID:  strings.Repeat("a", 32),
 		Signal:  "wss://broker.example.com:443",
-		Token:   "v1.eyJhIjox.abc",
+		Token:   "v2.eyJhIjox.abc",
+		Proto:   "classic",
 		Direct:  "203.0.113.5:9000",
 		Directs: []string{"203.0.113.5:9000"},
 	}
@@ -150,6 +227,23 @@ func TestInviteRoundtripFull(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, in) {
 		t.Fatalf("roundtrip = %+v, want %+v", got, in)
+	}
+}
+
+// TestInviteProtoParam：p= 合法值（quic|hy2|classic）往返，非法值解析失败。
+func TestInviteProtoParam(t *testing.T) {
+	for _, p := range []string{"quic", "hy2", "classic"} {
+		uri := Invite{NodeID: strings.Repeat("c", 32), Proto: p}.String()
+		if !strings.Contains(uri, "p="+p) {
+			t.Fatalf("invite %q missing p=%s", uri, p)
+		}
+		got, err := ParseInvite(uri)
+		if err != nil || got.Proto != p {
+			t.Fatalf("ParseInvite(%q) = %+v, %v; want proto %s", uri, got, err, p)
+		}
+	}
+	if _, err := ParseInvite("p2pdrive://" + strings.Repeat("c", 32) + "?p=sctp"); err == nil {
+		t.Fatal("bad p= accepted")
 	}
 }
 
@@ -262,7 +356,7 @@ func TestCheckOfferBadSyntax(t *testing.T) {
 
 func TestAdmitHelloToken(t *testing.T) {
 	g := NewGate(newTestKey(t), Policy{})
-	tok, _ := g.IssueToken("read:docs", 0)
+	tok, _ := g.IssueToken("read:docs", time.Hour)
 	caller, err := g.AdmitHello("", tok)
 	if err != nil {
 		t.Fatalf("AdmitHello: %v", err)
@@ -375,7 +469,7 @@ func TestAdmitHelloDirectMeta(t *testing.T) {
 	if _, err := g.AdmitHello(metaNoAuth, ""); err == nil {
 		t.Fatal("direct session without auth or token accepted")
 	}
-	tok, err := g.IssueToken("colA", 0)
+	tok, err := g.IssueToken("colA", time.Hour)
 	if err != nil {
 		t.Fatalf("IssueToken: %v", err)
 	}
@@ -390,5 +484,36 @@ func TestAdmitHelloDirectMeta(t *testing.T) {
 	// 回归：旧版非法 ";direct"（缺 '='）即使带 Secret 也不能被当作 PSK 放行。
 	if _, err := g.AdmitHello("p2pd/1;proto=quic;direct", ""); err == nil {
 		t.Fatal("malformed ;direct without '=' accepted")
+	}
+}
+
+// TestKeyTLSCertificate：节点证书公钥 == 节点公钥、自签可验，临时身份各不同。
+func TestKeyTLSCertificate(t *testing.T) {
+	key := newTestKey(t)
+	cert, err := key.TLSCertificate()
+	if err != nil {
+		t.Fatalf("TLSCertificate: %v", err)
+	}
+	if len(cert.Certificate) != 1 {
+		t.Fatalf("cert chain len = %d", len(cert.Certificate))
+	}
+	parsed, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	pub, ok := parsed.PublicKey.(ed25519.PublicKey)
+	if !ok || !bytes.Equal(pub, key.Public()) {
+		t.Fatal("certificate public key does not match node key")
+	}
+	if err := parsed.CheckSignature(parsed.SignatureAlgorithm, parsed.RawTBSCertificate, parsed.Signature); err != nil {
+		t.Fatalf("certificate is not self-signed: %v", err)
+	}
+	e1, err := NewEphemeralKey()
+	if err != nil {
+		t.Fatalf("NewEphemeralKey: %v", err)
+	}
+	e2, _ := NewEphemeralKey()
+	if e1.NodeID() == e2.NodeID() || e1.NodeID() == key.NodeID() {
+		t.Fatal("ephemeral keys must be distinct")
 	}
 }

@@ -24,9 +24,10 @@ import (
 )
 
 // Library 是 rpc 对 library.Library 的最小需求（消费方声明；*library.Library 直接满足）。
+// Allows 返回 (false, nil) 表示 sha 不在 scope 的共享面里；scope 非法/合集缺失/损坏返回 error。
 type Library interface {
 	SnapshotFor(scope string) (core.ShareSnapshot, error)
-	Allows(scope string, sha core.Hash) bool
+	Allows(scope string, sha core.Hash) (bool, error)
 }
 
 // StoreInfo 是 Store.Stat 的最小结果（rpc 只用到 Size）。
@@ -103,6 +104,17 @@ func NewServer(d Deps) *Server {
 		if !has {
 			d.Caps = append(d.Caps, core.ChunkCaps)
 		}
+	}
+	// share.get 游标分页是服务端内置能力（additive）：始终声明。
+	hasSharePage := false
+	for _, c := range d.Caps {
+		if c == core.SharePageCaps {
+			hasSharePage = true
+			break
+		}
+	}
+	if !hasSharePage {
+		d.Caps = append(d.Caps, core.SharePageCaps)
 	}
 	logger := d.Logger
 	if logger == nil {
@@ -211,7 +223,7 @@ func (s *Server) handleStream(ctx context.Context, sess net.Session, st net.Stre
 
 	switch req.M {
 	case "share.get":
-		s.handleShareGet(st, caller)
+		s.handleShareGet(st, caller, req.P)
 	case "blob.open":
 		s.handleBlobOpen(st, caller, req.P)
 	case "x.chunk.manifest":
@@ -279,7 +291,17 @@ func (s *Server) handleHello(sess net.Session, st net.Stream, ss *sessionState, 
 	}
 }
 
-func (s *Server) handleShareGet(st net.Stream, caller Caller) {
+// handleShareGet 返回当前 scope 的共享快照。
+// 无参数（零值）= 整份快照（v1 兼容）；带 after/limit 时用 core.PaginateShareSnapshot 分页，
+// 回包 Next 非空表示还有下一页。每页 ≤ 1 MiB 帧上限以内（单页条数有上限）。
+func (s *Server) handleShareGet(st net.Stream, caller Caller, raw json.RawMessage) {
+	var p core.ShareGetParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			s.writeErr(st, core.ErrBadRequest, "bad share.get params")
+			return
+		}
+	}
 	if s.deps.Lib == nil {
 		s.writeErr(st, core.ErrInternal, "no library configured")
 		return
@@ -292,9 +314,32 @@ func (s *Server) handleShareGet(st net.Stream, caller Caller) {
 	if snap.Collections == nil {
 		snap.Collections = []core.Collection{}
 	}
-	if err := core.WriteMsg(st, shareGetResponse{OK: true, ShareGetResult: core.ShareGetResult{Snapshot: snap}}); err != nil {
+	res := core.ShareGetResult{Snapshot: snap}
+	if p.After != "" || p.Limit != 0 {
+		page, next, err := core.PaginateShareSnapshot(snap, p.After, p.Limit)
+		if err != nil {
+			s.writeErrCode(st, err)
+			return
+		}
+		res = core.ShareGetResult{Snapshot: page, Next: next}
+	}
+	if err := core.WriteMsg(st, shareGetResponse{OK: true, ShareGetResult: res}); err != nil {
 		s.logger.Debug("rpc: write share.get response", "err", err)
 	}
+}
+
+// checkAllow 校验 caller.Scope 是否有权访问 sha：不在 scope → NOT_FOUND；
+// scope/合集本身的问题保留原始错误码（BAD_REQUEST / NOT_FOUND / INTERNAL），不一律吞成 NOT_FOUND。
+func (s *Server) checkAllow(scope string, sha core.Hash, what string) error {
+	ok, err := s.deps.Lib.Allows(scope, sha)
+	if err != nil {
+		s.logger.Debug("rpc: scope check failed", "scope", scope, "sha", sha, "err", err)
+		return err
+	}
+	if !ok {
+		return core.E(core.ErrNotFound, "%s not found", what)
+	}
+	return nil
 }
 
 func (s *Server) handleBlobOpen(st net.Stream, caller Caller, raw json.RawMessage) {
@@ -310,9 +355,9 @@ func (s *Server) handleBlobOpen(st net.Stream, caller Caller, raw json.RawMessag
 		return
 	}
 
-	// 1) 不在当前 scope 的共享清单里 → NOT_FOUND（不暴露"存在但无权"）。
-	if !s.deps.Lib.Allows(caller.Scope, p.Sha) {
-		s.writeErr(st, core.ErrNotFound, "blob not found")
+	// 1) 不在当前 scope 的共享清单里 → NOT_FOUND（不暴露"存在但无权"）；scope/合集配置错误保留原错误码。
+	if err := s.checkAllow(caller.Scope, p.Sha, "blob"); err != nil {
+		s.writeErrCode(st, err)
 		return
 	}
 
@@ -401,8 +446,8 @@ func (s *Server) handleChunkManifest(st net.Stream, caller Caller, raw json.RawM
 		s.writeErr(st, core.ErrUnsupported, "chunk capability not supported")
 		return
 	}
-	if !s.deps.Lib.Allows(caller.Scope, p.FileSha) {
-		s.writeErr(st, core.ErrNotFound, "file not found")
+	if err := s.checkAllow(caller.Scope, p.FileSha, "file"); err != nil {
+		s.writeErrCode(st, err)
 		return
 	}
 	res, err := cs.ManifestPage(p.FileSha, p.After, p.Limit)
@@ -439,8 +484,8 @@ func (s *Server) handleChunkOpen(st net.Stream, caller Caller, raw json.RawMessa
 		s.writeErr(st, core.ErrUnsupported, "chunk capability not supported")
 		return
 	}
-	if !s.deps.Lib.Allows(caller.Scope, p.FileSha) {
-		s.writeErr(st, core.ErrNotFound, "file not found")
+	if err := s.checkAllow(caller.Scope, p.FileSha, "file"); err != nil {
+		s.writeErrCode(st, err)
 		return
 	}
 	ch, rc, err := cs.OpenChunk(p.FileSha, p.Index)

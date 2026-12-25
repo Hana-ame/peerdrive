@@ -7,12 +7,13 @@ const NODE = '0123456789abcdef0123456789abcdef'
 
 describe('invite/parseInvite', () => {
   it('完整 URI：字段齐全且 query 做 URL 解码', () => {
-    const uri = `p2pdrive://${NODE}?s=${encodeURIComponent('wss://signal.example.com')}&t=v1.abc_DEF-123&d=${encodeURIComponent('1.2.3.4:9999')}`
+    const uri = `p2pdrive://${NODE}?s=${encodeURIComponent('wss://signal.example.com')}&t=v1.abc_DEF-123&p=classic&d=${encodeURIComponent('1.2.3.4:9999')}`
     const inv = parseInvite(uri)
     assert.deepEqual(inv, {
       nodeId: NODE,
       signal: 'wss://signal.example.com',
       token: 'v1.abc_DEF-123',
+      proto: 'classic',
       direct: '1.2.3.4:9999',
       directs: ['1.2.3.4:9999'],
       uri,
@@ -20,10 +21,11 @@ describe('invite/parseInvite', () => {
   })
 
   it('缺省字段 = 空串（s=&t=&d= 与完全不带 query 等价）', () => {
-    assert.deepEqual(parseInvite(`p2pdrive://${NODE}`), { nodeId: NODE, signal: '', token: '', direct: '', directs: [], uri: `p2pdrive://${NODE}` })
+    assert.deepEqual(parseInvite(`p2pdrive://${NODE}`), { nodeId: NODE, signal: '', token: '', proto: '', direct: '', directs: [], uri: `p2pdrive://${NODE}` })
     const inv = parseInvite(`p2pdrive://${NODE}?s=&t=&d=`)
     assert.equal(inv.signal, '')
     assert.equal(inv.token, '')
+    assert.equal(inv.proto, '')
     assert.equal(inv.direct, '')
     assert.deepEqual(inv.directs, [])
   })

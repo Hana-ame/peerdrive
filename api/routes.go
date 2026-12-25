@@ -32,6 +32,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/collections/{name}/download", s.handleDownloadEntry)
 	m.HandleFunc("DELETE /api/collections/{name}", s.handleDeleteCollection)
 	m.HandleFunc("POST /api/share/token", s.handleShareToken)
+	m.HandleFunc("POST /api/share/token/revoke", s.handleRevokeToken)
 	m.HandleFunc("GET /api/transfers", s.handleListTransfers)
 	m.HandleFunc("POST /api/transfers", s.handleCreateTransfer)
 	m.HandleFunc("GET /api/transfers/{id}/download", s.handleDownloadTransfer)
@@ -162,7 +163,8 @@ func allDirectAddrs(st NodeStatus) []string {
 	return out
 }
 
-// buildInvite builds p2pdrive://<nodeID>?s=&t=&d=&d= (empty fields omitted).
+// buildInvite builds p2pdrive://<nodeID>?s=&t=&p=&d=&d= (empty fields omitted).
+// p= is the node's transport protocol (quic | hy2 | classic) so the receiver picks a matching dialer.
 func buildInvite(nodeID string, st NodeStatus, token string) string {
 	q := url.Values{}
 	if st.Signal != "" {
@@ -170,6 +172,9 @@ func buildInvite(nodeID string, st NodeStatus, token string) string {
 	}
 	if token != "" {
 		q.Set("t", token)
+	}
+	if st.Proto != "" {
+		q.Set("p", st.Proto)
 	}
 	for _, a := range allDirectAddrs(st) {
 		q.Add("d", a)
@@ -522,6 +527,8 @@ type tokenResponse struct {
 
 const maxTokenTTLSec = 10 * 365 * 24 * 3600 // 10 years
 
+// handleShareToken 签发 share token。scope 必填（不再默认 all），ttlSec 必须有限（1..maxTokenTTLSec，
+// 不再签发永不过期 token）；deps.Lib 支持 ValidScope 时先校验 scope（合集必须存在）。
 func (s *Server) handleShareToken(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Gate == nil {
 		writeError(w, core.E(core.ErrInternal, "token issuer not configured"))
@@ -532,13 +539,20 @@ func (s *Server) handleShareToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if req.TTLSec < 0 || req.TTLSec > maxTokenTTLSec {
-		writeError(w, core.E(core.ErrBadRequest, "ttlSec must be between 0 and %d", int64(maxTokenTTLSec)))
+	if req.TTLSec <= 0 || req.TTLSec > maxTokenTTLSec {
+		writeError(w, core.E(core.ErrBadRequest, "ttlSec must be between 1 and %d", int64(maxTokenTTLSec)))
 		return
 	}
-	scope := req.Scope
+	scope := strings.TrimSpace(req.Scope)
 	if scope == "" {
-		scope = "all"
+		writeError(w, core.E(core.ErrBadRequest, "scope is required"))
+		return
+	}
+	if v, ok := s.deps.Lib.(ScopeValidator); ok {
+		if err := v.ValidScope(scope); err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	tok, err := s.deps.Gate.IssueToken(scope, time.Duration(req.TTLSec)*time.Second)
 	if err != nil {
@@ -547,6 +561,35 @@ func (s *Server) handleShareToken(w http.ResponseWriter, r *http.Request) {
 	}
 	uri := buildInvite(s.nodeID(), s.status(), tok)
 	writeJSON(w, http.StatusOK, tokenResponse{Token: tok, URI: uri})
+}
+
+// ---- POST /api/share/token/revoke ----
+
+type revokeTokenRequest struct {
+	Token string `json:"token"`
+}
+
+// handleRevokeToken 立即吊销一个 share token：之后该 token 的 hello 一律 401（重启后仍生效，落盘持久化）。
+func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
+	if s.deps.TokenRevoke == nil {
+		writeError(w, core.E(core.ErrInternal, "token revoker not configured"))
+		return
+	}
+	var req revokeTokenRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	tok := strings.TrimSpace(req.Token)
+	if tok == "" {
+		writeError(w, core.E(core.ErrBadRequest, "token is required"))
+		return
+	}
+	if err := s.deps.TokenRevoke.RevokeToken(tok); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---- /api/transfers ----

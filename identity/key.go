@@ -6,10 +6,15 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Hana-ame/peerdrive/core"
 )
@@ -81,4 +86,32 @@ func (k *Key) Public() ed25519.PublicKey {
 // Sign 用私钥对 msg 做 Ed25519 签名。
 func (k *Key) Sign(msg []byte) []byte {
 	return ed25519.Sign(k.priv, msg)
+}
+
+// TLSCertificate 用节点 Ed25519 密钥自签一张 TLS 证书（CN=p2pd，有效期 10 年，NotBefore 提前 1 小时容忍时钟偏差）。
+// 对端在传输层由证书公钥重算 nodeID 并比对拨号目标（net.verifyPeerCert），
+// 从而把 quic / hy2 的 TLS 通道绑定到节点身份；私钥不出本进程。
+func (k *Key) TLSCertificate() (tls.Certificate, error) {
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "p2pd"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, k.Public(), k.priv)
+	if err != nil {
+		return tls.Certificate{}, core.E(core.ErrInternal, "tls cert: %v", err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k.priv}, nil
+}
+
+// NewEphemeralKey 生成不落盘的临时 Ed25519 身份（客户端拨号用）。
+func NewEphemeralKey() (*Key, error) {
+	seed := make([]byte, ed25519.SeedSize)
+	if _, err := rand.Read(seed); err != nil {
+		return nil, core.E(core.ErrInternal, "rand: %v", err)
+	}
+	return keyFromSeed(seed), nil
 }

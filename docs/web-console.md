@@ -103,8 +103,8 @@ p2pdrive serve --storage ./node \
 
 ### 分享
 
-- 输入 scope（合集名、合集内路径前缀或 `all`）和有效期（秒，0 = 不过期）；
-- 调用 `POST /api/share/token` 签发 token 和 invite URI，并支持一键复制；
+- 输入 scope（必填：合集名、合集内路径前缀或 `all`；合集必须存在）和有效期（秒，必须 ≥ 1，不再支持永不过期）；
+- 调用 `POST /api/share/token` 签发 v2 token 和 invite URI（invite 自动带 `p=<本节点 proto>`），并支持一键复制；
 - 可见范围只由 token 中的 scope 决定，没有单独的默认共享配置。
 
 ### 传输
@@ -134,7 +134,8 @@ p2pdrive serve --storage ./node \
 | `/api/collections` | GET | 是 | 合集列表 |
 | `/api/collections/{name}` | GET / PUT / DELETE | 是 | 合集详情 / 覆盖 / 删除 |
 | `/api/collections/{name}/download?path=` | GET / HEAD | 是 | 条目流式下载（attachment，支持单段 Range） |
-| `/api/share/token` | POST | 是 | 签发 scope + TTL token |
+| `/api/share/token` | POST | 是 | 签发 scope + TTL token（scope 必填、ttlSec 1..10 年） |
+| `/api/share/token/revoke` | POST | 是 | 吊销单个 share token（`{token}`，成功 204） |
 | `/api/transfers` | GET / POST | 是 | 任务列表 / 创建拉取任务 |
 | `/api/transfers/{id}/download` | GET / HEAD | 是 | 已完成任务的本地目标文件下载（attachment，支持单段 Range） |
 | `/api/transfers/{id}` | DELETE | 是 | 取消任务 |
@@ -142,17 +143,6 @@ p2pdrive serve --storage ./node \
 | `/console/` | GET | 是 | 兼容旧路径，301 到 `/` |
 
 “鉴权 = 是”表示设置了 `--admin-token` 时需要 `Authorization: Bearer <token>`、`?token=` 或 `pd_admin` cookie；未设置 token 时仅允许回环地址访问。
-
-## Pages 控制台（`web/console-pages/`）
-
-除本地管理台外，仓库用 `web/console-pages/` 维护网页端控制台，源码与 `1214` 同分支；工作流构建单文件 `index.html` 并推送到 `gh-pages` 分支，GitHub Pages 地址：<https://hana-ame.github.io/peerdrive/>。
-
-- 它只使用浏览器端 `web/sdk`（WebRTC `classic` + 邀请 URI）读取远端节点，不连接本地 `api`，不能上传/登记文件；
-- 目标节点需要以 `--proto classic` 启动，并签发对应 scope 的 invite；
-- 同页面断线重连续传（P1a）：断线后用原 invite 重连，`ChunkBodyReader` 按 `startIndex` 续读 / blob 模式按 `off` 续读，重连后核对 entry 的 sha/size（变化抛 `ERR_ENTRY_CHANGED`），界面显示重连次数与已续传进度；
-- 刷新页面 / 重开浏览器续传（P1b，路线 A）：浏览器支持 OPFS + IndexedDB 时，`Client.save(path,{resume:true})` 先通过 Worker 的 OPFS 同步句柄写 `.part` 并在每个块/片段后持久化元数据 checkpoint；整文件 sha256 校验通过后任务标记 `complete`，用户点击“保存文件”由 `exportPending()` 通过 `showSaveFilePicker` 流式拷贝（或 Blob 下载回退）导出，导出成功才清理暂存。刷新重连后用 `listPending()` 恢复“待续传/待保存”列表；暂存与导出目标会临时占双份磁盘；
-- 回退：不支持 OPFS/Worker 的浏览器自动回到原先的直接保存（FSA 或内存 Blob）；Safari/Firefox/手机端没有 `showSaveFilePicker` 时 Blob 回退大文件仍有 OOM 风险；
-- 本地管理台（本节以上）与 Pages 控制台是两套入口，互不替代。
 
 ## 内嵌
 

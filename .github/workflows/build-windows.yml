@@ -1,0 +1,37 @@
+name: build-windows
+
+# 手动编译 Windows amd64 可执行文件并作为 Actions artifact 上传（不创建 release）。
+# 用于验证未发版分支上的 Windows 构建：gh workflow run build-windows.yml --ref <branch>
+on:
+  workflow_dispatch:
+  # workflow_dispatch 只认默认分支上的工作流文件；非默认分支通过改本文件触发。
+  push:
+    paths:
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-amd64:
+    name: build p2pdrive-windows-amd64.exe
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+          cache: false
+      - name: build
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w" -o dist/p2pdrive-windows-amd64.exe ./cmd/p2pdrive
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2pdrive-windows-amd64.exe
+          path: dist/p2pdrive-windows-amd64.exe
+          if-no-files-found: error

@@ -7,6 +7,8 @@ import { concatBytes, EMPTY_BYTES } from './mux.js'
 
 export const PROTOCOL_VERSION = 1
 export const CHUNK_CAP = 'chunk.v1'
+export const SHARE_PAGE_CAP = 'share.page.v1'
+export const SHARE_PAGE_DEFAULT = 512 // core.SharePageDefault
 export const MAX_MSG = 1 << 20 // core.MaxMsg
 const BODY_CHUNK = 256 * 1024
 const SHA_RE = /^[0-9a-f]{64}$/
@@ -181,14 +183,61 @@ export class RpcClient {
     return { node: this.node, scope: this.scope }
   }
 
-  async shareGet() {
-    const { result, stream } = await this._call('share.get', {})
+  /** share.get 单页：{after?, limit?} → {snapshot, next}；零值参数（{}）= 整份快照（v1 兼容）。 */
+  async shareGetPage(p) {
+    const { result, stream } = await this._call('share.get', p)
     stream.end()
     const snap = result.snapshot
     if (!snap || typeof snap !== 'object' || !Array.isArray(snap.collections)) {
       throw new SdkError(ERR.PROTOCOL, 'share.get: missing snapshot.collections')
     }
-    return snap
+    return { snapshot: snap, next: typeof result.next === 'string' ? result.next : '' }
+  }
+
+  /**
+   * share.get：返回当前 scope 的完整 ShareSnapshot。
+   * 对端声明 share.page.v1 时按游标自动分页并合并（单页受 1 MiB 帧上限约束，大清单不会整帧超限）；
+   * 页间 version 变化（对端清单刚被修改）整体重拉，最多 3 次。旧服务端（无该 cap）走整份回包 p={}。
+   */
+  async shareGet() {
+    if (!this.hasCap(SHARE_PAGE_CAP)) {
+      const { snapshot } = await this.shareGetPage({})
+      return snapshot
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const merged = await this._shareGetAll()
+      if (merged) return merged
+    }
+    throw new SdkError(ERR.PROTOCOL, 'share.get: snapshot changed during pagination')
+  }
+
+  /** 拉完所有页并按合集名合并（跨页的合集拼接 entries）；页间 version 不一致返回 null（调用方重拉）。 */
+  async _shareGetAll() {
+    const collections = []
+    const byName = new Map()
+    let version = null
+    let after = ''
+    for (;;) {
+      const p = after ? { after, limit: SHARE_PAGE_DEFAULT } : { limit: SHARE_PAGE_DEFAULT }
+      const { snapshot, next } = await this.shareGetPage(p)
+      if (version === null) version = snapshot.version
+      else if (snapshot.version !== version) return null
+      for (const col of snapshot.collections) {
+        if (!col || typeof col !== 'object' || typeof col.name !== 'string' || !Array.isArray(col.entries)) {
+          throw new SdkError(ERR.PROTOCOL, 'share.get: bad collection in page')
+        }
+        let idx = byName.get(col.name)
+        if (idx === undefined) {
+          idx = collections.length
+          byName.set(col.name, idx)
+          collections.push({ ...col, entries: [] })
+        }
+        collections[idx].entries.push(...col.entries)
+      }
+      if (!next) return { version, collections }
+      if (next === after) throw new SdkError(ERR.PROTOCOL, 'share.get: pagination did not advance')
+      after = next
+    }
   }
 
   async blobOpen(sha, opts = {}) {

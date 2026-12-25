@@ -83,20 +83,79 @@ func (c *Client) HasCap(name string) bool {
 // Close 关闭底层会话。
 func (c *Client) Close() error { return c.sess.Close() }
 
-// ShareGet 调 share.get：返回当前 scope 的显式共享清单。
+// ShareGet 调 share.get：返回当前 scope 的完整共享清单。
+// 对端声明 share.page.v1 时自动按游标分页拉取并合并（单页受 1 MiB 帧上限约束）；
+// 页间快照版本变化（清单刚被修改）则整体重拉，最多 3 次。旧服务端（无该 cap）走整份回包。
 func (c *Client) ShareGet(ctx context.Context) (core.ShareSnapshot, error) {
-	raw, err := c.call(ctx, "share.get", struct{}{})
+	if !c.HasCap(core.SharePageCaps) {
+		res, err := c.shareGetPage(ctx, core.ShareGetParams{})
+		if err != nil {
+			return core.ShareSnapshot{}, err
+		}
+		return res.Snapshot, nil
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		snap, changed, err := c.shareGetAll(ctx)
+		if err != nil {
+			return core.ShareSnapshot{}, err
+		}
+		if !changed {
+			return snap, nil
+		}
+	}
+	return core.ShareSnapshot{}, core.E(core.ErrInternal, "share.get: snapshot changed during pagination")
+}
+
+// shareGetPage 调一次 share.get。零值参数 = 整份快照；带 After/Limit = 一页。
+func (c *Client) shareGetPage(ctx context.Context, p core.ShareGetParams) (core.ShareGetResult, error) {
+	raw, err := c.call(ctx, "share.get", p)
 	if err != nil {
-		return core.ShareSnapshot{}, err
+		return core.ShareGetResult{}, err
 	}
 	var out core.ShareGetResult
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return core.ShareSnapshot{}, core.E(core.ErrInternal, "bad share.get response: %v", err)
+		return core.ShareGetResult{}, core.E(core.ErrInternal, "bad share.get response: %v", err)
 	}
 	if out.Snapshot.Collections == nil {
 		out.Snapshot.Collections = []core.Collection{}
 	}
-	return out.Snapshot, nil
+	return out, nil
+}
+
+// shareGetAll 拉完所有分页并合并（跨页的合集按合集名拼接）。changed=true 表示中途版本变了，调用方重试。
+func (c *Client) shareGetAll(ctx context.Context) (core.ShareSnapshot, bool, error) {
+	merged := core.ShareSnapshot{Collections: []core.Collection{}}
+	pos := make(map[string]int)
+	first := true
+	after := ""
+	for {
+		page, err := c.shareGetPage(ctx, core.ShareGetParams{After: after, Limit: core.SharePageDefault})
+		if err != nil {
+			return core.ShareSnapshot{}, false, err
+		}
+		if first {
+			merged.Version = page.Snapshot.Version
+			first = false
+		} else if page.Snapshot.Version != merged.Version {
+			return core.ShareSnapshot{}, true, nil
+		}
+		for _, col := range page.Snapshot.Collections {
+			i, ok := pos[col.Name]
+			if !ok {
+				i = len(merged.Collections)
+				pos[col.Name] = i
+				merged.Collections = append(merged.Collections, core.Collection{Name: col.Name, Entries: []core.Entry{}})
+			}
+			merged.Collections[i].Entries = append(merged.Collections[i].Entries, col.Entries...)
+		}
+		if page.Next == "" {
+			return merged, false, nil
+		}
+		if page.Next == after {
+			return core.ShareSnapshot{}, false, core.E(core.ErrInternal, "bad share.get response: cursor did not advance")
+		}
+		after = page.Next
+	}
 }
 
 // Ping 调 ping 并返回客户端侧测得的 RTT（服务端只回自己的时钟）。

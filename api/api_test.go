@@ -201,6 +201,36 @@ func (f *fakeLib) SafeDest(outDir, entryPath string) (string, error) {
 	return filepath.Join(outDir, filepath.FromSlash(entryPath)), nil
 }
 
+// ValidScope 满足 api.ScopeValidator（发布 token 前校验 scope）：""/all 通过，其余合集必须存在。
+func (f *fakeLib) ValidScope(scope string) error {
+	if scope == "" || scope == "all" {
+		return nil
+	}
+	name := scope
+	if i := strings.IndexByte(scope, '/'); i >= 0 {
+		name = scope[:i]
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.cols[name]; !ok {
+		return core.E(core.ErrNotFound, "collection %q", name)
+	}
+	return nil
+}
+
+// fakeRevoker 满足 api.TokenRevoker：记录被吊销的 token。
+type fakeRevoker struct {
+	mu      sync.Mutex
+	revoked []string
+}
+
+func (r *fakeRevoker) RevokeToken(tok string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.revoked = append(r.revoked, tok)
+	return nil
+}
+
 type fakeRemote struct {
 	entry    core.Entry
 	err      error
@@ -1163,6 +1193,9 @@ func TestNodeAndTokenMultiDirectInvite(t *testing.T) {
 	if got := u.Query()["d"]; !reflect.DeepEqual(got, wantAddrs) {
 		t.Fatalf("node invite d=%v, want %v (uri=%q)", got, wantAddrs, nr.Invite)
 	}
+	if got := u.Query().Get("p"); got != "quic" {
+		t.Fatalf("node invite p=%q, want quic (uri=%q)", got, nr.Invite)
+	}
 
 	rec = doJSON(t, h, http.MethodPost, "/api/share/token", `{"scope":"colA","ttlSec":3600}`, loop, nil)
 	if rec.Code != http.StatusOK {
@@ -1178,5 +1211,60 @@ func TestNodeAndTokenMultiDirectInvite(t *testing.T) {
 	}
 	if got := u2.Query()["d"]; !reflect.DeepEqual(got, wantAddrs) {
 		t.Fatalf("token invite d=%v, want %v (uri=%q)", got, wantAddrs, tr.URI)
+	}
+	if got := u2.Query().Get("p"); got != "quic" {
+		t.Fatalf("token invite p=%q, want quic (uri=%q)", got, tr.URI)
+	}
+}
+
+// TestShareTokenValidationAndRevoke：scope 必填、ttl 必须有限、scope 经 ValidScope 校验；吊销路由 204。
+func TestShareTokenValidationAndRevoke(t *testing.T) {
+	lib := newFakeLib()
+	if err := lib.PutCollection(core.Collection{Name: "colA", Entries: []core.Entry{}}); err != nil {
+		t.Fatal(err)
+	}
+	rev := &fakeRevoker{}
+	s := New(Deps{
+		Key:         &fakeKey{id: testNodeID},
+		Gate:        &fakeGate{},
+		Lib:         lib,
+		TokenRevoke: rev,
+	})
+	h := s.Handler()
+	const loop = "127.0.0.1:40019"
+
+	// scope 必填：缺省不再默认 all。
+	for _, body := range []string{`{"ttlSec":3600}`, `{"scope":"  ","ttlSec":3600}`} {
+		rec := doJSON(t, h, http.MethodPost, "/api/share/token", body, loop, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST token %s status=%d body=%s, want 400", body, rec.Code, rec.Body.String())
+		}
+	}
+	// ttlSec 必须 > 0（不再签发永不过期 token）。
+	for _, body := range []string{`{"scope":"colA","ttlSec":0}`, `{"scope":"colA","ttlSec":-1}`, `{"scope":"colA"}`} {
+		rec := doJSON(t, h, http.MethodPost, "/api/share/token", body, loop, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST token %s status=%d body=%s, want 400", body, rec.Code, rec.Body.String())
+		}
+	}
+	// 不存在的合集 → 404（ValidScope 校验）。
+	rec := doJSON(t, h, http.MethodPost, "/api/share/token", `{"scope":"missing","ttlSec":3600}`, loop, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST token missing scope status=%d body=%s, want 404", rec.Code, rec.Body.String())
+	}
+
+	// 吊销：缺 token → 400；正常 → 204 并转交 revoker。
+	rec = doJSON(t, h, http.MethodPost, "/api/share/token/revoke", `{}`, loop, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("revoke empty status=%d body=%s, want 400", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodPost, "/api/share/token/revoke", `{"token":"tok.colA"}`, loop, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("revoke status=%d body=%s, want 204", rec.Code, rec.Body.String())
+	}
+	rev.mu.Lock()
+	defer rev.mu.Unlock()
+	if len(rev.revoked) != 1 || rev.revoked[0] != "tok.colA" {
+		t.Fatalf("revoked = %v", rev.revoked)
 	}
 }

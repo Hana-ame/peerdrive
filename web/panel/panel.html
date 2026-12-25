@@ -257,12 +257,12 @@ async function sha256Hex(bytes) {
   return new Sha256().update(bytes).digestHex()
 }
 // ---- web/sdk/invite.js ----
-// invite.js — parse `p2pdrive://<nodeID>?s=<signal>&t=<token>&d=<host:port>&d=...` (约定.md §3).
+// invite.js — parse `p2pdrive://<nodeID>?s=<signal>&t=<token>&p=<proto>&d=<host:port>&d=...` (约定.md §3).
 
 const INVITE_SCHEME = 'p2pdrive'
 const NODE_ID_RE = /^[0-9a-f]{32}$/i
 
-/** parseInvite(uri) -> { nodeId, signal, token, direct, directs, uri } ; 缺省字段为空串/空数组（与 Go identity.Invite 同义）。 */
+/** parseInvite(uri) -> { nodeId, signal, token, proto, direct, directs, uri } ; 缺省字段为空串/空数组（与 Go identity.Invite 同义）。 */
 function parseInvite(uri) {
   if (typeof uri !== 'string') throw new SdkError(ERR.INVITE, 'invite must be a string')
   const raw = uri.trim()
@@ -290,7 +290,9 @@ function parseInvite(uri) {
     directs.push(d)
   }
   const direct = directs.length > 0 ? directs[0] : ''
-  return { nodeId, signal: pick('s'), token: pick('t'), direct, directs, uri: raw }
+  // p= 是节点监听的传输协议（quic|hy2|classic）；浏览器只支持 classic（WebRTC），此字段仅作展示/诊断。
+  const proto = pick('p').trim().toLowerCase()
+  return { nodeId, signal: pick('s'), token: pick('t'), proto, direct, directs, uri: raw }
 }
 // ---- web/sdk/mux.js ----
 // mux.js — 9-byte frame multiplexer carried over one ordered DataChannel.
@@ -559,6 +561,8 @@ class Mux {
 
 const PROTOCOL_VERSION = 1
 const CHUNK_CAP = 'chunk.v1'
+const SHARE_PAGE_CAP = 'share.page.v1'
+const SHARE_PAGE_DEFAULT = 512 // core.SharePageDefault
 const MAX_MSG = 1 << 20 // core.MaxMsg
 const BODY_CHUNK = 256 * 1024
 const SHA_RE = /^[0-9a-f]{64}$/
@@ -733,14 +737,61 @@ class RpcClient {
     return { node: this.node, scope: this.scope }
   }
 
-  async shareGet() {
-    const { result, stream } = await this._call('share.get', {})
+  /** share.get 单页：{after?, limit?} → {snapshot, next}；零值参数（{}）= 整份快照（v1 兼容）。 */
+  async shareGetPage(p) {
+    const { result, stream } = await this._call('share.get', p)
     stream.end()
     const snap = result.snapshot
     if (!snap || typeof snap !== 'object' || !Array.isArray(snap.collections)) {
       throw new SdkError(ERR.PROTOCOL, 'share.get: missing snapshot.collections')
     }
-    return snap
+    return { snapshot: snap, next: typeof result.next === 'string' ? result.next : '' }
+  }
+
+  /**
+   * share.get：返回当前 scope 的完整 ShareSnapshot。
+   * 对端声明 share.page.v1 时按游标自动分页并合并（单页受 1 MiB 帧上限约束，大清单不会整帧超限）；
+   * 页间 version 变化（对端清单刚被修改）整体重拉，最多 3 次。旧服务端（无该 cap）走整份回包 p={}。
+   */
+  async shareGet() {
+    if (!this.hasCap(SHARE_PAGE_CAP)) {
+      const { snapshot } = await this.shareGetPage({})
+      return snapshot
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const merged = await this._shareGetAll()
+      if (merged) return merged
+    }
+    throw new SdkError(ERR.PROTOCOL, 'share.get: snapshot changed during pagination')
+  }
+
+  /** 拉完所有页并按合集名合并（跨页的合集拼接 entries）；页间 version 不一致返回 null（调用方重拉）。 */
+  async _shareGetAll() {
+    const collections = []
+    const byName = new Map()
+    let version = null
+    let after = ''
+    for (;;) {
+      const p = after ? { after, limit: SHARE_PAGE_DEFAULT } : { limit: SHARE_PAGE_DEFAULT }
+      const { snapshot, next } = await this.shareGetPage(p)
+      if (version === null) version = snapshot.version
+      else if (snapshot.version !== version) return null
+      for (const col of snapshot.collections) {
+        if (!col || typeof col !== 'object' || typeof col.name !== 'string' || !Array.isArray(col.entries)) {
+          throw new SdkError(ERR.PROTOCOL, 'share.get: bad collection in page')
+        }
+        let idx = byName.get(col.name)
+        if (idx === undefined) {
+          idx = collections.length
+          byName.set(col.name, idx)
+          collections.push({ ...col, entries: [] })
+        }
+        collections[idx].entries.push(...col.entries)
+      }
+      if (!next) return { version, collections }
+      if (next === after) throw new SdkError(ERR.PROTOCOL, 'share.get: pagination did not advance')
+      after = next
+    }
   }
 
   async blobOpen(sha, opts = {}) {

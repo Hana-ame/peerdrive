@@ -153,8 +153,8 @@ func TestChunkRPCAndScopeChecks(t *testing.T) {
 	if !cl.HasCap(core.ChunkCaps) {
 		t.Fatalf("caps = %v, want %s", cl.Node().Caps, core.ChunkCaps)
 	}
-	if len(cl.Node().Caps) != 3 || cl.Node().Caps[2] != core.ChunkCaps {
-		t.Fatalf("caps = %v, want [sha256 range chunk.v1]", cl.Node().Caps)
+	if len(cl.Node().Caps) != 4 || cl.Node().Caps[2] != core.ChunkCaps || cl.Node().Caps[3] != core.SharePageCaps {
+		t.Fatalf("caps = %v, want [sha256 range chunk.v1 share.page.v1]", cl.Node().Caps)
 	}
 
 	p, err := cl.ChunkManifest(ctx, fileSha, 2, 2)
@@ -237,8 +237,8 @@ func TestOldNodeWithoutChunkCapStaysCompatible(t *testing.T) {
 	if cl.HasCap(core.ChunkCaps) {
 		t.Fatalf("old node caps = %v, must not include chunk cap", cl.Node().Caps)
 	}
-	if len(cl.Node().Caps) != 2 || cl.Node().Caps[0] != "sha256" || cl.Node().Caps[1] != "range" {
-		t.Fatalf("old node caps = %v, want [sha256 range]", cl.Node().Caps)
+	if len(cl.Node().Caps) != 3 || cl.Node().Caps[0] != "sha256" || cl.Node().Caps[1] != "range" || cl.Node().Caps[2] != core.SharePageCaps {
+		t.Fatalf("old node caps = %v, want [sha256 range %s]", cl.Node().Caps, core.SharePageCaps)
 	}
 	if _, err := cl.FetchManifest(ctx, fx.shaData); core.CodeOf(err) != core.ErrUnsupported {
 		t.Fatalf("FetchManifest on old node err = %v, want UNSUPPORTED", err)
